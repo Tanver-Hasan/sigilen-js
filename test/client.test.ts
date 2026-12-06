@@ -85,6 +85,11 @@ describe("createAuthClient", () => {
     assert.equal(client.hasScope("admin"), false);
     assert.equal(tokenBodies.length, 1);
     assert.equal(seen.length, 1);
+
+    await assert.rejects(client.finishLogin(callback(params.get("state") ?? "")), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_state";
+    });
+    assert.equal(tokenBodies.length, 1);
   });
 
   it("rejects a callback whose state, issuer, or token binding does not match", async () => {
@@ -93,6 +98,75 @@ describe("createAuthClient", () => {
     await assert.rejects(client.finishLogin(callback("missing-state")), (error: unknown) => {
       return error instanceof AuthError && error.code === "invalid_state";
     });
+  });
+
+  it("checks max_age against auth_time and sends the display hints", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    let attempts = 0;
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          attempts += 1;
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, {
+            nowSec: NOW / 1000,
+            nonce: nonceFrom(authorize),
+            accessToken: access,
+            ...(attempts > 1 ? { authTime: NOW / 1000 } : {}),
+          });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+    );
+    await client.startLogin({ maxAge: 60, uiLocales: "en fr", acrValues: "urn:verifyx:aal2" });
+    const params = authorizeUrl(authorize).searchParams;
+    assert.equal(params.get("max_age"), "60");
+    assert.equal(params.get("ui_locales"), "en fr");
+    assert.equal(params.get("acr_values"), "urn:verifyx:aal2");
+    const state = params.get("state") ?? "";
+    await assert.rejects(client.finishLogin(callback(state)), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_token";
+    });
+    await client.startLogin({ maxAge: 60 });
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal(client.getSnapshot().status, "authenticated");
+  });
+
+  it("rejects a token response that omits token_type", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          return { access_token: access };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await assert.rejects(client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? "")), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_token";
+    });
+  });
+
+  it("signs the other tab out without sending it a token", async () => {
+    const keys = await createSigningKeys();
+    const first = await signedInClient(keys);
+    const second = await signedInClient(keys);
+    assert.equal(second.getSnapshot().status, "authenticated");
+    await first.logout();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    assert.equal(second.getSnapshot().status, "anonymous");
+    assert.equal(JSON.stringify(second.getSnapshot()).includes("rt-1"), false);
   });
 
   it("rejects an issuer mix-up on the redirect", async () => {

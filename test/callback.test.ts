@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isAuthorizationCallback } from "../src/callback.js";
+import { isAuthorizationCallback, withoutAuthorizationResponse } from "../src/callback.js";
 
 describe("isAuthorizationCallback", () => {
   it("recognizes a code redirect and an error redirect", () => {
@@ -19,5 +19,16 @@ describe("isAuthorizationCallback", () => {
 
   it("recognizes an implicit-grant fragment so the client can reject it", () => {
     assert.equal(isAuthorizationCallback("https://app.example/callback#access_token=abc&token_type=Bearer"), true);
+  });
+
+  it("removes the authorization response and leaves the rest of the URL", () => {
+    assert.equal(
+      withoutAuthorizationResponse("https://app.example/callback?code=abc&state=xyz&iss=https%3A%2F%2Fauth.example&tab=open"),
+      "https://app.example/callback?tab=open",
+    );
+    assert.equal(
+      withoutAuthorizationResponse("https://app.example/callback#error=access_denied&state=xyz"),
+      "https://app.example/callback",
+    );
   });
 });

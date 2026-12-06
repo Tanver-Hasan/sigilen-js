@@ -18,6 +18,8 @@ export interface VerifiedIdToken {
   readonly user: User;
   readonly algorithm: string;
   readonly accessTokenHash?: string;
+  /** Seconds since the epoch, from the `auth_time` claim. */
+  readonly authTime?: number;
 }
 
 export async function verifyAccessToken(
@@ -86,6 +88,10 @@ export async function verifyIdToken(
   if (accessTokenHash !== undefined && typeof accessTokenHash !== "string") {
     throw new AuthError("invalid_token", "The ID token access-token hash was not a string.");
   }
+  const authTime = payload["auth_time"];
+  if (authTime !== undefined && (typeof authTime !== "number" || !Number.isInteger(authTime))) {
+    throw new AuthError("invalid_token", "The ID token auth_time was not an integer.");
+  }
   const alg = protectedHeader.alg;
   if (typeof alg !== "string") {
     throw new AuthError("invalid_token", "The ID token did not name a signing algorithm.");
@@ -96,6 +102,7 @@ export async function verifyIdToken(
     user: userFromClaims(subject, payload),
     algorithm: alg,
     ...(typeof accessTokenHash === "string" ? { accessTokenHash } : {}),
+    ...(typeof authTime === "number" ? { authTime } : {}),
   };
 }
 

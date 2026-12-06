@@ -60,6 +60,22 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **UserInfo is a copy of known claims.** `fetchUser()` returns `sub`, name, email, and phone claims. It drops every other field so a surprising claim is not treated as application state.
 
+## Gaps closed after a second comparison
+
+[oauth4webapi](https://github.com/panva/oauth4webapi) is the strict reading of the current RFCs. Auth0 SPA JS, Entra MSAL, Okta Auth JS, and oidc-client-ts each add a session on top of that. These are the gaps that comparison found in this client, and what changed:
+
+| Gap | What the others do | What this client does now |
+| --- | --- | --- |
+| Authorization code left in the address bar | oauth4webapi's examples drop the query after `validateAuthResponse`. MSAL replaces the history entry. The code can leak through history and `Referer`. | `finishLogin` removes `code`, `state`, `iss`, `error`, and an implicit-grant fragment from the current page with `history.replaceState`. |
+| Refresh retried after a network error | A public refresh token is single-use. Retrying the same value can trip reuse detection and revoke the family. oauth4webapi does not retry that grant. | One refresh request. If it fails, a public session is cleared. |
+| `token_type` optional | [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749) requires it. oauth4webapi rejects a response without it, and rejects anything other than the token type the client can send. | Missing `token_type` is `invalid_token`. A value other than `Bearer` is refused. |
+| `max_age` not checked | OpenID Connect Core requires `auth_time` when `max_age` was sent, and the client checks that the authentication is recent enough. oauth4webapi enforces this. | The transaction remembers `maxAge`. The ID token must contain `auth_time` inside that window. |
+| Sign-out is one tab | Auth0 and MSAL tell other tabs. A message that carries no token is enough. | A `BroadcastChannel` named for the client id says `logout`. Other tabs drop their session. They do not navigate. |
+| Authorization response `iss` only when advertised | [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) says a client that receives `iss` must check it. | `iss` is checked whenever it is present, and required when discovery advertises it. |
+| State can be redeemed twice | oidc-client-ts consumes the stored request when the callback is read. | The matching transaction is deleted before the code is sent. A second callback with the same `state` fails locally. |
+
+Still deferred, and still the right call: DPoP (oauth4webapi can do it; this client still refuses a bound token rather than sending it as `Bearer`), PAR when the issuer requires it, a per-audience token cache, and an `HttpOnly` cookie session in a server package. `ui_locales` and `acr_values` are sent. A free-form extra-parameter bag is not, because that is how `response_type` gets overwritten.
+
 ## Deferred
 
 - DPoP proofs, with the nonce challenge VerifyX returns on the first token request.

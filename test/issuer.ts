@@ -49,10 +49,23 @@ export async function signAccessToken(
 
 export async function signIdToken(
   keys: SigningKeys,
-  input: { readonly nowSec: number; readonly nonce: string; readonly accessToken: string; readonly atHash?: string; readonly subject?: string },
+  input: {
+    readonly nowSec: number;
+    readonly nonce: string;
+    readonly accessToken: string;
+    readonly atHash?: string;
+    readonly subject?: string;
+    readonly authTime?: number;
+  },
 ): Promise<string> {
   const atHash = input.atHash ?? (await accessTokenHash(input.accessToken, "ES256"));
-  return new SignJWT({ nonce: input.nonce, at_hash: atHash, name: "Ada Lovelace", email: "ada@example.com" })
+  return new SignJWT({
+    nonce: input.nonce,
+    at_hash: atHash,
+    name: "Ada Lovelace",
+    email: "ada@example.com",
+    ...(input.authTime !== undefined ? { auth_time: input.authTime } : {}),
+  })
     .setProtectedHeader({ alg: "ES256", typ: "JWT", kid: "test-key" })
     .setIssuer(ISSUER)
     .setSubject(input.subject ?? "user-1")

@@ -36,7 +36,7 @@ const result = await auth.handleRedirect(window.location.href);
 // null on an ordinary page. snapshot.user is set only after the ID token is verified.
 ```
 
-`finishLogin` is the same exchange when you already know this navigation is the callback.
+`finishLogin` is the same exchange when you already know this navigation is the callback. On a browser page it removes the code, state, and issuer from the address bar, so a reload does not redeem the code again and the next navigation does not leak it.
 
 ## Call an API
 
@@ -67,7 +67,7 @@ export function useSession() {
 
 Tokens live in memory. A reload signs the person out unless you pass a `tokenCache`. `sessionTokenCache()` keeps the session for the browser tab. Any script on the page can read it. Do not use `localStorage`.
 
-Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice. One tab, and other tabs through the Web Locks API, share one refresh. If the server does not return a new refresh token, the local session is cleared. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online.
+Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. One tab, and other tabs through the Web Locks API, share one refresh. If the server does not return a new refresh token, the local session is cleared. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token.
 
 Confidential clients may pass `clientSecret`. It is sent only to the token and revocation endpoints. The constructor throws in a browser document.
 

@@ -1,6 +1,6 @@
 import { errors, type JWTVerifyGetKey } from "jose";
 import { randomUrlToken } from "./base64url.js";
-import { isAuthorizationCallback } from "./callback.js";
+import { isAuthorizationCallback, withoutAuthorizationResponse } from "./callback.js";
 import { browserRefreshLock, runLocked, type LockChain } from "./lock.js";
 import { assertApplicationUrl, discoveryUrl, normalizeIssuer, parseMetadata, type AuthorizationServerMetadata } from "./discovery.js";
 import { AuthError, assertClientSecretPlacement, isBrowserDocument } from "./errors.js";
@@ -89,6 +89,7 @@ interface Transaction {
   readonly createdAt: number;
   readonly resource?: string;
   readonly appState?: string;
+  readonly maxAge?: number;
 }
 
 interface Session {
@@ -134,6 +135,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const lockName = `verifyx:${encodeURIComponent(options.clientId)}`;
 
   const ready = restore();
+  const logoutChannel = openLogoutChannel();
   if (options.refreshOnWake !== false) attachWakeRefresh();
 
   return {
@@ -188,6 +190,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       createdAt: now(),
       ...(resource !== undefined ? { resource } : {}),
       ...(appState !== undefined ? { appState } : {}),
+      ...(login.maxAge !== undefined ? { maxAge: login.maxAge } : {}),
     };
     await saveTransaction(transaction);
     const url = new URL(metadata.authorizationEndpoint);
@@ -203,6 +206,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (login.loginHint !== undefined) url.searchParams.set("login_hint", login.loginHint);
     if (login.prompt !== undefined) url.searchParams.set("prompt", login.prompt);
     if (login.maxAge !== undefined) url.searchParams.set("max_age", String(login.maxAge));
+    if (login.uiLocales !== undefined) url.searchParams.set("ui_locales", assertLanguageTags(login.uiLocales));
+    if (login.acrValues !== undefined) url.searchParams.set("acr_values", assertAcrValues(login.acrValues));
     navigate(url.href);
   }
 
@@ -214,7 +219,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   async function finishLogin(callbackUrl?: string): Promise<LoginResult> {
     await ready;
-    const callback = readCallback(callbackUrl ?? currentLocation());
+    const raw = callbackUrl ?? currentLocation();
+    clearCurrentAuthorizationResponse(raw);
+    const callback = readCallback(raw);
     if (callback.error !== undefined) {
       if (callback.state !== undefined) await deleteTransaction(callback.state);
       const code = oauthCode(callback.error);
@@ -224,27 +231,24 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (callback.code === undefined || callback.state === undefined) {
       throw new AuthError("invalid_request", "The sign-in redirect did not include a code and state.");
     }
-    const transaction = await takeTransaction(callback.state);
-    if (transaction === null) {
-      publish("invalid_state");
-      throw new AuthError("invalid_state", "The sign-in state does not match a request from this client.");
-    }
     const metadata = await loadMetadata();
-    if (metadata.issParameterSupported && callback.iss !== metadata.issuer) {
-      await deleteTransaction(transaction.state);
-      publish("invalid_request");
-      throw new AuthError("invalid_request", "The sign-in redirect named a different issuer.");
-    }
+    let transaction: Transaction;
     try {
-      await exclusive(() => completeLogin(metadata, transaction, callback.code as string));
+      transaction = await exclusive(async () => {
+        const found = await takeTransaction(callback.state as string);
+        if (found === null) {
+          throw new AuthError("invalid_state", "The sign-in state does not match a request from this client.");
+        }
+        if ((metadata.issParameterSupported || callback.iss !== undefined) && callback.iss !== metadata.issuer) {
+          throw new AuthError("invalid_request", "The sign-in redirect named a different issuer.");
+        }
+        await completeLogin(metadata, found, callback.code as string);
+        return found;
+      });
     } catch (error) {
-      if (error instanceof AuthError && (error.code === "invalid_grant" || error.code === "invalid_token")) {
-        await deleteTransaction(transaction.state);
-      }
       publish(error instanceof AuthError ? error.code : "invalid_token");
       throw error;
     }
-    await deleteTransaction(transaction.state);
     publish(null);
     return {
       snapshot,
@@ -304,6 +308,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     session = EMPTY_SESSION;
     await tokenCache.clear();
     publish(null);
+    logoutChannel?.postMessage({ type: "logout" });
     const metadata = await loadMetadata().catch(() => null);
     if (metadata?.revocationEndpoint !== undefined && refreshToken !== undefined) {
       const body = new URLSearchParams({
@@ -338,6 +343,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       resource: transaction.resource,
       nonce: transaction.scope.split(" ").includes("openid") ? transaction.nonce : undefined,
       requireIdToken: transaction.scope.split(" ").includes("openid"),
+      ...(transaction.maxAge !== undefined ? { maxAge: transaction.maxAge } : {}),
     });
   }
 
@@ -361,19 +367,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const publicClient = options.clientSecret === undefined;
     let tokens: TokenResponse;
     try {
+      // One attempt. The refresh token may already have been spent if the response was lost.
       tokens = await requestToken(metadata, body);
     } catch (error) {
-      if (error instanceof AuthError && error.code === "network_error") {
-        try {
-          tokens = await requestToken(metadata, body);
-        } catch (retryError) {
-          if (publicClient || (retryError instanceof AuthError && retryError.code === "invalid_grant")) forgetSession();
-          throw retryError;
-        }
-      } else {
-        if (publicClient || (error instanceof AuthError && error.code === "invalid_grant")) forgetSession();
-        throw error;
-      }
+      if (publicClient || (error instanceof AuthError && error.code === "invalid_grant")) forgetSession();
+      throw error;
     }
     if (tokens.refresh_token !== undefined) {
       session = { ...session, refreshToken: tokens.refresh_token };
@@ -388,7 +386,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   async function acceptTokens(
     metadata: AuthorizationServerMetadata,
     tokens: TokenResponse,
-    expected: { readonly resource: string | undefined; readonly nonce?: string; readonly requireIdToken: boolean },
+    expected: { readonly resource: string | undefined; readonly nonce?: string; readonly requireIdToken: boolean; readonly maxAge?: number },
   ): Promise<void> {
     if (tokens.token_type !== undefined && tokens.token_type.toLowerCase() !== "bearer") {
       throw new AuthError("token_bound", "This client only accepts bearer tokens.");
@@ -418,6 +416,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (verified.subject !== access.subject) {
         throw new AuthError("invalid_token", "The ID token subject did not match the access token.");
       }
+      if (expected.maxAge !== undefined) assertAuthAge(verified.authTime, expected.maxAge, now(), clockSkewSeconds);
       user = verified.user;
       idToken = verified.token;
     } else if (expected.requireIdToken) {
@@ -567,9 +566,20 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (!isRecord(payload) || typeof payload["access_token"] !== "string") {
       throw new AuthError("invalid_token", "The token response did not include an access token.");
     }
+    const tokenType = payload["token_type"];
+    if (typeof tokenType !== "string" || tokenType.length === 0) {
+      throw new AuthError("invalid_token", "The token response did not include a token type.");
+    }
+    if (tokenType.toLowerCase() !== "bearer") {
+      throw new AuthError("token_bound", "This client only accepts bearer tokens.");
+    }
+    const expiresIn = payload["expires_in"];
+    if (expiresIn !== undefined && (typeof expiresIn !== "number" || !Number.isFinite(expiresIn) || expiresIn < 0)) {
+      throw new AuthError("invalid_token", "The token response expiry was not a number.");
+    }
     return {
       access_token: payload["access_token"],
-      ...(typeof payload["token_type"] === "string" ? { token_type: payload["token_type"] } : {}),
+      token_type: tokenType,
       ...(typeof payload["refresh_token"] === "string" ? { refresh_token: payload["refresh_token"] } : {}),
       ...(typeof payload["id_token"] === "string" ? { id_token: payload["id_token"] } : {}),
     };
@@ -631,8 +641,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function takeTransaction(state: string): Promise<Transaction | null> {
-    const match = (await readTransactions()).find((item) => item.state === state && item.createdAt + TRANSACTION_TTL_MS > now());
-    return match ?? null;
+    const all = await readTransactions();
+    const match = all.find((item) => item.state === state && item.createdAt + TRANSACTION_TTL_MS > now());
+    if (match === undefined) return null;
+    const rest = all.filter((item) => item.state !== state);
+    if (rest.length === 0) await transactions.delete(transactionKey);
+    else await transactions.set(transactionKey, JSON.stringify(rest));
+    return match;
   }
 
   async function deleteTransaction(state: string): Promise<void> {
@@ -655,6 +670,23 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
     return runLocked(chain, refreshLock, lockName, task);
+  }
+
+  function openLogoutChannel(): BroadcastChannel | undefined {
+    if (typeof BroadcastChannel === "undefined") return undefined;
+    try {
+    const channel = new BroadcastChannel(lockName);
+    // Node keeps the process alive for an open channel. A browser has no unref.
+    (channel as BroadcastChannel & { unref?: () => void }).unref?.();
+    channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+        if (!isRecord(event.data) || event.data["type"] !== "logout") return;
+        if (session.grant === null && session.refreshToken === undefined) return;
+        forgetSession();
+      });
+      return channel;
+    } catch {
+      return undefined;
+    }
   }
 
   function attachWakeRefresh(): void {
@@ -693,6 +725,43 @@ function defaultNavigate(url: string): void {
 function defaultTransactionStorage(): TransactionStorage {
   if (typeof globalThis.sessionStorage !== "undefined") return sessionTransactionStorage();
   return memoryTransactionStorage();
+}
+
+function clearCurrentAuthorizationResponse(callbackUrl: string): void {
+  const href = currentBrowserUrl();
+  const history = globalThis.history;
+  if (href === null || href !== callbackUrl || typeof history?.replaceState !== "function") return;
+  const next = withoutAuthorizationResponse(href);
+  if (next !== href) history.replaceState(history.state, "", next);
+}
+
+function assertAuthAge(authTime: number | undefined, maxAge: number, nowMs: number, skewSeconds: number): void {
+  if (authTime === undefined) {
+    throw new AuthError("invalid_token", "The ID token did not include auth_time.");
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  if (authTime > nowSec + skewSeconds) {
+    throw new AuthError("invalid_token", "The ID token auth_time is in the future.");
+  }
+  if (nowSec - skewSeconds > authTime + maxAge) {
+    throw new AuthError("login_required", "The sign-in is older than max_age.");
+  }
+}
+
+function assertLanguageTags(value: string): string {
+  const tags = value.split(" ").filter((tag) => tag.length > 0);
+  if (tags.length === 0 || tags.length > 8 || value.length > 200 || tags.some((tag) => !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(tag))) {
+    throw new AuthError("invalid_request", "uiLocales must be 1 to 8 BCP 47 language tags.");
+  }
+  return tags.join(" ");
+}
+
+function assertAcrValues(value: string): string {
+  const values = value.split(" ").filter((item) => item.length > 0);
+  if (values.length === 0 || values.length > 8 || value.length > 512 || values.some((item) => !/^[A-Za-z0-9._:/+-]+$/.test(item))) {
+    throw new AuthError("invalid_request", "acrValues must be 1 to 8 authentication context references.");
+  }
+  return values.join(" ");
 }
 
 function currentBrowserUrl(): string | null {
@@ -790,7 +859,8 @@ function isTransaction(value: unknown): value is Transaction {
     typeof value["codeVerifier"] === "string" &&
     typeof value["redirectUri"] === "string" &&
     typeof value["scope"] === "string" &&
-    typeof value["createdAt"] === "number"
+    typeof value["createdAt"] === "number" &&
+    (value["maxAge"] === undefined || (typeof value["maxAge"] === "number" && Number.isInteger(value["maxAge"]) && value["maxAge"] >= 0))
   );
 }
 

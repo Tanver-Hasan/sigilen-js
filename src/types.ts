@@ -57,6 +57,10 @@ export interface LoginOptions {
   readonly loginHint?: string;
   readonly prompt?: "none" | "login" | "consent" | "select_account";
   readonly maxAge?: number;
+  /** Space-separated BCP 47 tags. Sent as `ui_locales`. */
+  readonly uiLocales?: string;
+  /** Space-separated Authentication Context Class References. Sent as `acr_values`. */
+  readonly acrValues?: string;
   /** Returned from {@link AuthClient.finishLogin}. A route, not a token. Max 512 characters. */
   readonly appState?: string;
   readonly scope?: string;
