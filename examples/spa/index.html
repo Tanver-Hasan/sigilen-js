@@ -224,7 +224,7 @@
           <fieldset aria-describedby="storage-hint">
             <legend>Token storage</legend>
             <p id="storage-hint" class="hint">
-              Memory clears on reload. This tab keeps the refresh token until the tab closes. Any script on this page can read that copy.
+              Memory clears on reload. The refresh token stays in a worker, and this page cannot read it. This tab keeps the refresh token until the tab closes. Any script on this page can read that copy.
             </p>
             <div class="choice">
               <input id="storage-memory" type="radio" name="storage" value="memory" checked />

@@ -26,4 +26,4 @@ npm run dev --prefix examples/spa
 
 The dev server is `http://localhost:5173/` and the port is fixed, so the registered redirect does not drift.
 
-Memory storage drops the session on reload. “This tab” uses `sessionTokenCache()`. Any script on this origin can read that copy. The page has no local storage option and no client secret field.
+Memory storage drops the session on reload. The refresh token for that choice stays in a worker. On the next load the page calls `checkSession()` once, which redirects with `prompt=none` and comes back signed in only when VerifyX still has a browser session. “This tab” uses `sessionTokenCache()`. Any script on this origin can read that copy. The page has no local storage option and no client secret field. A failed refresh shows “Your session expired” and returns the header to the guest state.

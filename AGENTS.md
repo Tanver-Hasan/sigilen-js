@@ -74,7 +74,7 @@ Every SDK ships at least one runnable sample in its own repository. A sample:
 ## Platform: browser core (this repository)
 
 - Runs in browsers. Node is only for tests and builds. Use Web APIs only (`fetch`, WebCrypto, `URL`, Web Locks, `BroadcastChannel`, `history`). No Node built-ins in `src/`.
-- Storage: memory by default; `sessionStorage` only through the explicit `sessionTokenCache()`. Never `localStorage`, never cookies (CONTRACT §7).
+- Storage: memory by default. With no `tokenCache`, the refresh token stays in the Web Worker from `src/refresh-vault.ts` and is omitted from `getTokens()`, the session, and the cache. `sessionStorage` only through the explicit `sessionTokenCache()`, which turns the worker off. Never `localStorage`, never cookies (CONTRACT §7). `destroy()` terminates the worker.
 - Cross-tab work uses `navigator.locks`, with the in-process queue as a fallback, and re-reads the token cache inside the lock (CONTRACT §5.1).
 - Every `addEventListener` and channel opened by the client is released by `destroy()`.
 - Browser-only behavior (locks, broadcast, history, redirects) also needs a Playwright test once issue #8 lands.

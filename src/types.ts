@@ -21,6 +21,10 @@ export interface UserInfo {
   readonly phoneNumberVerified?: boolean;
   readonly picture?: string;
   readonly locale?: string;
+  readonly nickname?: string;
+  readonly preferredUsername?: string;
+  readonly website?: string;
+  readonly zoneinfo?: string;
 }
 
 export interface ClientError {
@@ -98,4 +102,14 @@ export interface LoginResult {
 export interface LogoutOptions {
   /** Must already be registered as a post-logout redirect URI. */
   readonly returnTo?: string;
+}
+
+/** Ask the user to sign in again for a wider scope or a stronger authentication context. */
+export interface StepUpOptions {
+  readonly scope?: string;
+  readonly acrValues?: string;
+  readonly maxAge?: number;
+  /** Same-origin path to return to after the redirect. */
+  readonly appState?: string;
+  readonly resource?: string | readonly string[];
 }

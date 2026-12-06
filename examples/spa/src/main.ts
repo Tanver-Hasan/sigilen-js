@@ -1,7 +1,6 @@
 import {
   AuthError,
   createAuthClient,
-  memoryTokenCache,
   sessionTokenCache,
   type AuthClient,
   type SessionSnapshot,
@@ -117,15 +116,9 @@ document.querySelector("#sign-out")?.addEventListener("click", () => {
 const initial = saved ?? null;
 if (initial !== null) {
   client = openClient(initial);
-  void client.handleRedirect(location.href).then((result) => {
-    if (result?.snapshot.status === "authenticated") showSession(client as AuthClient);
-  }).catch((error: unknown) => {
-    showFormError(error);
-  });
-  if (client.getSnapshot().status === "authenticated") showSession(client);
-  client.subscribe(() => {
-    if (client?.getSnapshot().status === "authenticated") showSession(client);
-  });
+  const auth = client;
+  auth.subscribe(() => paintSession(auth));
+  void boot(auth);
 }
 
 showView(viewFromHash(), false);
@@ -149,9 +142,37 @@ function openClient(config: AppConfig): AuthClient {
     redirectUri: config.redirectUri,
     scope: config.scope,
     ...(config.resource.length > 0 ? { resource: config.resource } : {}),
-    tokenCache: config.storage === "session" ? sessionTokenCache() : memoryTokenCache(),
+    ...(config.storage === "session" ? { tokenCache: sessionTokenCache() } : {}),
     fetch: tenantFetch(config.issuer),
   });
+}
+
+async function boot(auth: AuthClient): Promise<void> {
+  try {
+    await auth.whenReady();
+    const result = await auth.handleRedirect(location.href);
+    paintSession(auth);
+    if (result === null && auth.getSnapshot().status !== "authenticated") await auth.checkSession();
+  } catch (error) {
+    showFormError(error);
+    paintSession(auth);
+  }
+}
+
+function paintSession(auth: AuthClient): void {
+  const snapshot = auth.getSnapshot();
+  if (snapshot.status === "authenticated") showSession(auth);
+  else if (snapshot.status === "anonymous") showSignedOut(snapshot);
+}
+
+function showSignedOut(snapshot: SessionSnapshot): void {
+  who.hidden = true;
+  signInBar.hidden = false;
+  signOut.hidden = true;
+  const expired = snapshot.error?.code === "invalid_grant" || snapshot.error?.code === "invalid_client" || snapshot.error?.code === "unauthorized_client";
+  if (!expired) return;
+  formError.hidden = false;
+  formError.textContent = "Your session expired. Sign in again.";
 }
 
 /** Dev-only. The browser cannot read the tenant directly, so the dev server forwards the call. */
@@ -205,7 +226,13 @@ async function renderOrders(): Promise<void> {
   place.hidden = readLines(BAG_KEY).length === 0;
   paintLines("#placed", readLines(PLACED_KEY), "#placed-empty");
   const note = requiredElement<HTMLElement>("#orders-note");
-  const remote = await loadRemoteOrders(client);
+  let remote: Line[] | null;
+  try {
+    remote = await loadRemoteOrders(client);
+  } catch (error) {
+    note.textContent = error instanceof AuthError ? `${error.code}: ${error.message}` : error instanceof Error && error.message.length > 0 ? error.message : "The shop API could not be reached.";
+    return;
+  }
   if (remote === null) {
     note.textContent = "";
     return;
@@ -226,13 +253,9 @@ async function loadRemoteOrders(auth: AuthClient): Promise<Line[] | null> {
   const config = configFromForm();
   const url = import.meta.env.VITE_VERIFYX_API ?? (config.resource.length > 0 ? config.resource : "");
   if (url.length === 0) return null;
-  try {
-    const response = await auth.fetch(url);
-    if (!response.ok) return null;
-    return linesFromJson(await response.json());
-  } catch {
-    return null;
-  }
+  const response = await auth.fetch(url);
+  if (!response.ok) throw new Error(`The shop API returned ${response.status}.`);
+  return linesFromJson(await response.json());
 }
 
 let accountGeneration = 0;
@@ -329,6 +352,10 @@ const PROFILE_ROWS: readonly { readonly label: string; readonly icon: string; re
   { label: "Phone", icon: "fact-phone", key: "phoneNumber" },
   { label: "Phone verified", icon: "fact-check", key: "phoneNumberVerified" },
   { label: "Locale", icon: "fact-locale", key: "locale" },
+  { label: "Nickname", icon: "fact-id", key: "nickname" },
+  { label: "Username", icon: "fact-id", key: "preferredUsername" },
+  { label: "Website", icon: "fact-id", key: "website" },
+  { label: "Time zone", icon: "fact-locale", key: "zoneinfo" },
   { label: "Subject", icon: "fact-id", key: "sub" },
 ];
 
