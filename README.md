@@ -51,7 +51,7 @@ A `401` refreshes once and retries the API once. The refresh request itself is n
 
 `hasScope("orders.read")` is safe to call while rendering. It returns false unless the unexpired access token for that audience includes the scope. It does not call the network. Pass `{ resource }` when the sign-in requested more than one audience.
 
-`getTokens()` returns the access token, the ID token, the refresh token, and the verified claim sets. Use it when a page has to show them. The session snapshot still does not contain a token.
+`getTokens()` returns the access token, the ID token, and the verified claim sets. It also returns the refresh token when you passed a `tokenCache`. Use it when a page has to show them. The session snapshot still does not contain a token.
 
 ## React
 
@@ -69,7 +69,11 @@ export function useSession() {
 
 ## Sessions
 
-Tokens live in memory. A reload signs the person out unless you pass a `tokenCache`. `sessionTokenCache()` keeps the session for the browser tab. Any script on the page can read it. Do not use `localStorage`.
+Tokens live in memory. With no `tokenCache`, the refresh token stays out of the page: a browser keeps it in a Web Worker, and `getTokens()` does not return it. That copy belongs to this page. Another tab has its own worker. A reload still signs the person out, because the worker dies with the page. Call `checkSession()` on that load to reuse the VerifyX cookie with a top-level `prompt=none` redirect. `sessionTokenCache()` keeps the refresh token for the browser tab, which means any script on the page can read it. Do not use `localStorage`. A worker hides the refresh-token string. It does not stop a script on the page from calling the client or starting a new sign-in.
+
+When a refresh dies with `invalid_grant`, `invalid_client`, or `unauthorized_client`, the snapshot stays anonymous and `error.code` is that value. `stepUp()` starts a new sign-in with `prompt=login` for a wider scope or a stronger authentication context.
+
+The DPoP key stays in IndexedDB until `logout()`. A reload does not delete it. The next sign-in on this client reuses that key.
 
 Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. If that lost response had already rotated the token, the next refresh gets `invalid_grant` and the session is cleared then. One tab, and other tabs through the Web Locks API, share one refresh. The session is cleared on `invalid_grant`, `invalid_client`, or `unauthorized_client`, and when the server does not return a new refresh token. `invalid_target`, `invalid_scope`, a network failure, or a 5xx response keeps the session. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token. `destroy()` removes those listeners.
 

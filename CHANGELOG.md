@@ -13,4 +13,6 @@
 - When `openid` is requested with API resources, sign-in also requests the issuer, and `fetchUser` uses that issuer-audience token.
 - Client errors use the contract code list. A bad issuer or redirect is `invalid_request`. A missing userinfo endpoint is `userinfo_failed`.
 - `checkSession` is a top-level `prompt=none` redirect. `startLoginPopup` accepts a same-origin reply.
+- With no `tokenCache`, the refresh token is held in a Web Worker and is not returned by `getTokens()`.
+- A dead refresh sets `error.code` on the anonymous snapshot. `stepUp()` repeats sign-in with `prompt=login`.
 - `destroy` drops listeners. `safeReturnTo` keeps `appState` on the redirect origin.

@@ -389,6 +389,7 @@ describe("createAuthClient", () => {
     await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
     await assert.rejects(client.getGrant(), (error: unknown) => error instanceof AuthError && error.code === "invalid_grant");
     assert.equal(client.getSnapshot().status, "anonymous");
+    assert.equal(client.getSnapshot().error?.code, "invalid_grant");
     assert.equal(await cache.read(), null);
   });
 
@@ -864,6 +865,7 @@ describe("createAuthClient", () => {
     assert.equal(call?.headers.get("authorization")?.startsWith("Bearer "), true);
     const user = await client.fetchUser();
     assert.equal(user.name, "Ada Lovelace");
+    assert.equal(user.nickname, "Ada");
     await grant.fetch("https://cdn.tracker.example/asset");
     await assert.rejects(grant.fetch("https://evil.example/orders"), (error: unknown) => error instanceof AuthError && error.code === "invalid_target");
     assert.equal(seen.some((item) => item.url.startsWith("https://evil.example")), false);
@@ -1195,6 +1197,54 @@ describe("createAuthClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.throws(() => second.getSnapshot(), (error: unknown) => error instanceof AuthError && error.code === "client_destroyed");
   });
+
+  it("keeps the refresh token out of the page when memory is the default cache", async () => {
+    const keys = await createSigningKeys();
+    const bodies: URLSearchParams[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenBodies: bodies,
+        tokenResponse: async (body) => {
+          if (body.get("grant_type") === "refresh_token") {
+            const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600 });
+            return { access_token: access, token_type: "Bearer", refresh_token: "rt-2" };
+          }
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 30 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { noCache: true, leewaySeconds: 60 },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const first = await client.getTokens();
+    assert.equal(first.refreshToken, undefined);
+    assert.equal(JSON.stringify(client.getSnapshot()).includes("rt-1"), false);
+    await client.getGrant();
+    const refresh = bodies.find((body) => body.get("grant_type") === "refresh_token");
+    assert.equal(refresh?.get("refresh_token"), "rt-1");
+    const second = await client.getTokens();
+    assert.equal(second.refreshToken, undefined);
+    assert.equal(JSON.stringify(second).includes("rt-2"), false);
+  });
+
+  it("step-up asks the user to sign in again for the new scope", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(scriptedFetch(keys, {}), (url) => {
+      authorize = url;
+    });
+    await client.stepUp({ scope: "openid orders.read", acrValues: "phr", appState: "/orders" });
+    const params = authorizeUrl(authorize).searchParams;
+    assert.equal(params.get("prompt"), "login");
+    assert.equal(params.get("scope"), "openid orders.read");
+    assert.equal(params.get("acr_values"), "phr");
+  });
 });
 
 function clientWith(
@@ -1206,6 +1256,7 @@ function clientWith(
     readonly leewaySeconds?: number;
     readonly now?: () => number;
     readonly tokenCache?: ReturnType<typeof memoryTokenCache>;
+    readonly noCache?: boolean;
     readonly transactionStorage?: ReturnType<typeof memoryTransactionStorage>;
     readonly refreshLock?: RefreshLock;
     readonly dpop?: boolean;
@@ -1223,7 +1274,7 @@ function clientWith(
     navigate,
     now: overrides.now ?? (() => NOW),
     transactionStorage: overrides.transactionStorage ?? memoryTransactionStorage(),
-    tokenCache: overrides.tokenCache ?? memoryTokenCache(),
+    ...(overrides.noCache === true ? {} : { tokenCache: overrides.tokenCache ?? memoryTokenCache() }),
     ...(overrides.leewaySeconds !== undefined ? { leewaySeconds: overrides.leewaySeconds } : {}),
     ...(overrides.refreshLock !== undefined ? { refreshLock: overrides.refreshLock } : {}),
     ...(overrides.dpop !== undefined ? { dpop: overrides.dpop } : {}),
@@ -1292,7 +1343,7 @@ function scriptedFetch(
       delete payload["dpop_nonce_header"];
       return jsonResponse(issuedScope(payload), status, nonce !== undefined ? { "dpop-nonce": nonce } : {});
     }
-    if (url === `${ISSUER}/userinfo`) return jsonResponse({ sub: "user-1", name: "Ada Lovelace" });
+    if (url === `${ISSUER}/userinfo`) return jsonResponse({ sub: "user-1", name: "Ada Lovelace", nickname: "Ada" });
     if (url === `${ISSUER}/revoke` || url === `${ISSUER}/logout`) return new Response(null, { status: 200 });
     if (url.startsWith(RESOURCE)) {
       if (options.api !== undefined) return options.api(url, init);

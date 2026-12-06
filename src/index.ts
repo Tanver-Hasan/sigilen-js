@@ -11,4 +11,4 @@ export {
   type TokenCache,
   type TransactionStorage,
 } from "./storage.js";
-export type { ClientError, Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, TokenSet, User, UserInfo } from "./types.js";
+export type { ClientError, Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, StepUpOptions, TokenSet, User, UserInfo } from "./types.js";

@@ -6,6 +6,7 @@ import { assertApplicationUrl, discoveryUrl, normalizeIssuer, parseMetadata, typ
 import { AuthError } from "./errors.js";
 import { createCodeChallenge, createCodeVerifier } from "./pkce.js";
 import { createDpopProof, deleteDpopKey, loadOrCreateDpopKey, publicKeyThumbprint } from "./dpop.js";
+import { createRefreshVault, type RefreshVault } from "./refresh-vault.js";
 import {
   memoryTokenCache,
   memoryTransactionStorage,
@@ -15,7 +16,7 @@ import {
   type TokenCache,
   type TransactionStorage,
 } from "./storage.js";
-import type { Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, TokenSet, User } from "./types.js";
+import type { Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, StepUpOptions, TokenSet, User } from "./types.js";
 import {
   accessTokenExpired,
   accessTokenHash,
@@ -79,10 +80,18 @@ export interface AuthClientOptions {
    * inside the leeway. Default true in a browser. There is no background timer.
    */
   readonly refreshOnWake?: boolean;
+  /**
+   * When no `tokenCache` is passed, keep the refresh token out of the page.
+   * A browser stores it in a Web Worker. Default true. Passing `tokenCache`
+   * keeps the token in that cache, because that is how a tab survives reload.
+   */
+  readonly isolateRefreshToken?: boolean;
 }
 
 export interface AuthClient {
   startLogin(options?: LoginOptions): Promise<void>;
+  /** Sign in again with `prompt=login`, for a missing scope or a stronger `acr`. */
+  stepUp(options?: StepUpOptions): Promise<void>;
   /**
    * Top-level `prompt=none` check. There is no hidden iframe. A second call
    * within 60 seconds throws `invalid_request`.
@@ -101,9 +110,10 @@ export interface AuthClient {
   finishLogin(callbackUrl?: string): Promise<LoginResult>;
   getGrant(request?: GrantRequest): Promise<Grant>;
   /**
-   * The access token, ID token, and refresh token for this sign-in, plus the
-   * claim sets. The snapshot still omits every token. Access claims are decoded
-   * for display and are not a verification.
+   * The access token and ID token for this sign-in, plus the claim sets.
+   * The refresh token is included only when the app passed a `tokenCache`.
+   * The snapshot still omits every token. Access claims are decoded for display
+   * and are not a verification.
    */
   getTokens(): Promise<TokenSet>;
   /** False unless an unexpired access token for that audience contains this exact scope. Never calls the network. */
@@ -149,6 +159,8 @@ interface HeldToken {
 interface Session {
   readonly tokens: ReadonlyMap<string, HeldToken>;
   readonly refreshToken?: string;
+  /** True when the refresh token is held by the vault, not by this object. */
+  readonly refreshHeld?: boolean;
   readonly idToken?: string;
   readonly user: User | null;
   readonly authTime?: number;
@@ -160,6 +172,8 @@ interface TokenResponse {
   readonly access_token: string;
   readonly token_type: string;
   readonly refresh_token?: string;
+  /** The vault stored the refresh token and removed it from the response. */
+  readonly refreshHeld?: boolean;
   readonly id_token?: string;
   readonly scope?: string;
   readonly expires_in?: number;
@@ -201,7 +215,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const navigate = options.navigate ?? defaultNavigate;
   const now = options.now ?? Date.now;
   const transactions = options.transactionStorage ?? defaultTransactionStorage();
+  const isolateRefresh = options.tokenCache === undefined && options.isolateRefreshToken !== false;
   const tokenCache = options.tokenCache ?? memoryTokenCache();
+  const vault: RefreshVault | null = isolateRefresh ? createRefreshVault(fetchImpl) : null;
   const transactionKey = `verifyx.tx.${options.clientId}`;
   const silentKey = `verifyx.silent.${options.clientId}`;
 
@@ -228,6 +244,18 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   return {
     startLogin: (login) => begin(login ?? {}, navigate),
+    stepUp: (step) =>
+      begin(
+        {
+          prompt: "login",
+          ...(step?.scope !== undefined ? { scope: step.scope } : {}),
+          ...(step?.acrValues !== undefined ? { acrValues: step.acrValues } : {}),
+          ...(step?.maxAge !== undefined ? { maxAge: step.maxAge } : {}),
+          ...(step?.appState !== undefined ? { appState: step.appState } : {}),
+          ...(step?.resource !== undefined ? { resource: step.resource } : {}),
+        },
+        navigate,
+      ),
     checkSession,
     startLoginPopup,
     handleRedirect,
@@ -258,6 +286,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   function emptySession(): Session {
     return { tokens: new Map(), user: null, resources: [], requestedScope: defaultScope };
+  }
+
+  function hasRefresh(): boolean {
+    return session.refreshToken !== undefined || session.refreshHeld === true;
   }
 
   function assertLive(): void {
@@ -500,7 +532,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const url = requestUrl(input);
     const resource = apiResourceFor(url);
     const first = await callApi(url, init, resource);
-    if (first.status !== 401 || session.refreshToken === undefined) return first;
+    if (first.status !== 401 || !hasRefresh()) return first;
     await exclusive(async () => {
       await ensureGrant(resource, true);
     });
@@ -551,20 +583,22 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     await ready;
     if (logoutOptions.returnTo !== undefined) assertApplicationUrl(logoutOptions.returnTo, "returnTo");
     const refreshToken = session.refreshToken;
+    const heldInVault = session.refreshHeld === true;
     const idToken = session.idToken;
     session = emptySession();
     await tokenCache.clear();
     publish(null);
     logoutChannel?.postMessage({ type: "logout" });
     const metadata = await loadMetadata().catch(() => null);
-    if (metadata?.revocationEndpoint !== undefined && refreshToken !== undefined) {
+    if (metadata?.revocationEndpoint !== undefined && (refreshToken !== undefined || heldInVault)) {
       const body = new URLSearchParams({
-        token: refreshToken,
         token_type_hint: "refresh_token",
         client_id: options.clientId,
       });
+      if (refreshToken !== undefined) body.set("token", refreshToken);
       await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
     }
+    await vault?.clear();
     if (dpopChoice === true) {
       dpopKeyPromise = null;
       await deleteDpopKey(options.clientId).catch(() => undefined);
@@ -588,6 +622,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       window.removeEventListener("online", wake);
     }
     logoutChannel?.close();
+    vault?.terminate();
     listeners.clear();
   }
 
@@ -623,15 +658,15 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const audience = resource ?? session.resources[0] ?? metadata.issuer;
     const held = session.tokens.get(audience);
     if (!renew && held !== undefined && held.expiresAt - leewayMs > now()) return;
-    if (session.refreshToken === undefined) {
+    if (!hasRefresh()) {
       if (held !== undefined && held.expiresAt > now()) return;
       throw new AuthError("interaction_required", "Sign in again to continue.");
     }
     const body = new URLSearchParams({
       grant_type: "refresh_token",
-      refresh_token: session.refreshToken,
       client_id: options.clientId,
     });
+    if (session.refreshToken !== undefined) body.set("refresh_token", session.refreshToken);
     if (session.resources.length > 0) body.set("resource", audience);
     let tokens: TokenResponse;
     try {
@@ -639,11 +674,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       // the next refresh presents the old token, receives invalid_grant, and the session is cleared then.
       tokens = await requestToken(metadata, body);
     } catch (error) {
-      if (error instanceof AuthError && CLEAR_REFRESH.has(error.code)) forgetSession();
+      if (error instanceof AuthError && CLEAR_REFRESH.has(error.code)) forgetSession(error.code);
       throw error;
     }
-    if (tokens.refresh_token === undefined) {
-      forgetSession();
+    if (tokens.refresh_token === undefined && tokens.refreshHeld !== true) {
+      forgetSession("invalid_grant");
       throw new AuthError("invalid_grant", "The authorization server did not rotate the refresh token.");
     }
     await acceptTokens(metadata, tokens, {
@@ -686,7 +721,18 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         }
       }
       if (!expected.requireIdToken && session.user !== null && continuesSession(session.user, session.authTime, verified) === false) {
-        if (tokens.refresh_token !== undefined) {
+        if (tokens.refreshHeld === true) {
+          session = {
+            tokens: session.tokens,
+            user: session.user,
+            resources: session.resources,
+            requestedScope: session.requestedScope,
+            refreshHeld: true,
+            ...(session.idToken !== undefined ? { idToken: session.idToken } : {}),
+            ...(session.authTime !== undefined ? { authTime: session.authTime } : {}),
+          };
+          await persist();
+        } else if (tokens.refresh_token !== undefined) {
           session = { ...session, refreshToken: tokens.refresh_token };
           await persist();
         }
@@ -708,13 +754,15 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       tokenType,
     };
     for (const audience of expected.audiences) next.set(audience, { ...held, audience });
-    const refreshToken = tokens.refresh_token ?? session.refreshToken;
+    const refreshHeld = tokens.refreshHeld === true;
+    const refreshToken = refreshHeld ? undefined : (tokens.refresh_token ?? (session.refreshHeld === true ? undefined : session.refreshToken));
     session = {
       tokens: next,
       user,
       resources: session.resources,
       requestedScope: session.requestedScope,
       ...(refreshToken !== undefined ? { refreshToken } : {}),
+      ...(refreshHeld ? { refreshHeld: true } : {}),
       ...(idToken !== undefined ? { idToken } : {}),
       ...(authTime !== undefined ? { authTime } : {}),
     };
@@ -779,7 +827,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const audience = session.resources[0] ?? metadata.issuer;
     const held = session.tokens.get(audience);
     const fresh = held !== undefined && held.expiresAt - leewayMs > now();
-    if (!fresh && session.refreshToken !== undefined) {
+    if (!fresh && hasRefresh()) {
       await ensureGrant(session.resources.length > 0 ? audience : undefined);
     }
     if (session.user === null && session.idToken !== undefined) {
@@ -791,7 +839,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   async function reconcile(issuerUrl: string): Promise<void> {
     const stored = await tokenCache.read();
     if (stored === null) {
-      if (session.refreshToken !== undefined || session.tokens.size > 0) session = emptySession();
+      if (hasRefresh() || session.tokens.size > 0) {
+        session = emptySession();
+        void vault?.clear();
+      }
       return;
     }
     if (stored.refreshToken !== session.refreshToken || session.tokens.size === 0) adopt(stored, issuerUrl);
@@ -927,7 +978,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function requestToken(metadata: AuthorizationServerMetadata, body: URLSearchParams): Promise<TokenResponse> {
-    const response = await postForm(metadata.tokenEndpoint, body);
+    const posted = await sendForm(metadata.tokenEndpoint, body);
+    const response = posted.response;
     const payload = await readJson(response);
     if (response.status !== 200) {
       const code = isRecord(payload) ? tokenErrorCode(payload["error"]) : "token_request_failed";
@@ -952,6 +1004,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       access_token: payload["access_token"],
       token_type: tokenType,
       ...(typeof payload["refresh_token"] === "string" ? { refresh_token: payload["refresh_token"] } : {}),
+      ...(posted.refreshHeld ? { refreshHeld: true } : {}),
       ...(typeof payload["id_token"] === "string" ? { id_token: payload["id_token"] } : {}),
       ...(typeof scope === "string" ? { scope } : {}),
       ...(typeof expiresIn === "number" ? { expires_in: expiresIn } : {}),
@@ -960,11 +1013,47 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function postForm(url: string, body: URLSearchParams): Promise<Response> {
+    const posted = await sendForm(url, body);
+    return posted.response;
+  }
+
+  async function sendForm(url: string, body: URLSearchParams): Promise<{ response: Response; refreshHeld: boolean }> {
     const headers = new Headers({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" });
     const metadata = metadataPromise === null ? null : await loadMetadata();
     const dpop = metadata !== null && (await useDpop(metadata));
     if (dpop) {
       headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce: nonceFor(url) }));
+    }
+    const vaultKind = vault !== null && metadata !== null && (url === metadata.tokenEndpoint || url === metadata.revocationEndpoint) ? (url === metadata.tokenEndpoint ? "token" : "revoke") : null;
+    if (vault !== null && metadata !== null && vaultKind !== null) {
+      const opened = await vault.init(metadata.issuer, metadata.tokenEndpoint, metadata.revocationEndpoint ?? metadata.tokenEndpoint);
+      if (opened.error === "rejected") throw new AuthError("invalid_request", "The token endpoint is not on the issuer.");
+      const once = async (): Promise<{ response: Response; refreshHeld: boolean }> => {
+        const record: Record<string, string> = {};
+        headers.forEach((value, key) => {
+          record[key] = value;
+        });
+        const reply = await vault.exchange(url, record, body.toString(), REQUEST_TIMEOUT_MS, vaultKind);
+        if (reply.error === "network") throw new AuthError("network_error", "The authorization server could not be reached.");
+        if (reply.error === "rejected") throw new AuthError("invalid_grant", "The refresh token is not available.");
+        const status = reply.status >= 200 && reply.status <= 599 ? reply.status : 502;
+        return {
+          response: new Response(reply.body === null ? null : JSON.stringify(reply.body), { status, headers: { ...reply.headers } }),
+          refreshHeld: reply.refreshHeld,
+        };
+      };
+      let posted = await once();
+      rememberNonce(url, posted.response);
+      if (dpop && (await nonceChallenge(posted.response))) {
+        const nonce = posted.response.headers.get("dpop-nonce");
+        if (nonce !== null && nonce.length > 0) {
+          nonces.set(new URL(url).origin, nonce);
+          headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce }));
+          posted = await once();
+          rememberNonce(url, posted.response);
+        }
+      }
+      return posted;
     }
     let response = await request(url, { method: "POST", headers, body });
     rememberNonce(url, response);
@@ -977,7 +1066,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         rememberNonce(url, response);
       }
     }
-    return response;
+    return { response, refreshHeld: false };
   }
 
   async function request(url: string, init: RequestInit): Promise<Response> {
@@ -1031,21 +1120,22 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     });
   }
 
-  function forgetSession(): void {
+  function forgetSession(code: string | null): void {
     session = emptySession();
     void tokenCache.clear();
-    publish(null);
+    void vault?.clear();
+    publish(code);
   }
 
   async function persist(): Promise<void> {
     const list = [...session.tokens.values()].slice(0, MAX_AUDIENCES);
     const primary = list[0];
-    if (primary === undefined && session.refreshToken === undefined) {
+    if (primary === undefined && !hasRefresh()) {
       await tokenCache.clear();
       return;
     }
     const stored: StoredSession = {
-      ...(session.refreshToken !== undefined ? { refreshToken: session.refreshToken } : {}),
+      ...(session.refreshHeld === true || session.refreshToken === undefined ? {} : { refreshToken: session.refreshToken }),
       ...(session.idToken !== undefined ? { idToken: session.idToken } : {}),
       ...(session.authTime !== undefined ? { authTime: session.authTime } : {}),
       ...(session.resources.length > 0 ? { resources: session.resources, resource: session.resources[0] } : {}),
@@ -1156,8 +1246,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       channel.addEventListener("message", (event: MessageEvent<unknown>) => {
         if (destroyed) return;
         if (!isRecord(event.data) || event.data["type"] !== "logout") return;
-        if (session.tokens.size === 0 && session.refreshToken === undefined) return;
-        forgetSession();
+        if (session.tokens.size === 0 && !hasRefresh()) return;
+        forgetSession(null);
       });
       return channel;
     } catch {
@@ -1170,7 +1260,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     wake = (event: Event) => {
       if (destroyed) return;
       if (event.type === "visibilitychange" && document.visibilityState !== "visible") return;
-      if (session.tokens.size === 0 && session.refreshToken === undefined) return;
+      if (session.tokens.size === 0 && !hasRefresh()) return;
       void exclusive(async () => {
         if (destroyed) return;
         try {

@@ -213,6 +213,10 @@ export function userInfoFromBody(body: unknown, expectedSubject: string | undefi
     ...booleanClaim(body, "phone_number_verified", "phoneNumberVerified"),
     ...stringClaim(body, "picture", "picture"),
     ...stringClaim(body, "locale", "locale"),
+    ...stringClaim(body, "nickname", "nickname"),
+    ...stringClaim(body, "preferred_username", "preferredUsername"),
+    ...stringClaim(body, "website", "website"),
+    ...stringClaim(body, "zoneinfo", "zoneinfo"),
   };
 }
 
