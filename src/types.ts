@@ -42,6 +42,22 @@ export interface GrantRequest {
   readonly resource?: string;
   /** Each scope must already be on the access token. This client does not ask for a wider grant. */
   readonly scope?: string;
+  /** Origins that may receive this audience's token when the audience is not that origin. */
+  readonly allowedOrigins?: readonly string[];
+}
+
+/**
+ * Tokens for the current sign-in. Read this only when the page must show them.
+ * {@link SessionSnapshot} never includes these values.
+ */
+export interface TokenSet {
+  readonly accessToken: string;
+  readonly idToken?: string;
+  readonly refreshToken?: string;
+  /** Payload of the verified access token. */
+  readonly accessClaims: Readonly<Record<string, unknown>>;
+  /** Payload of the verified ID token. Empty when this sign-in has no ID token. */
+  readonly idClaims: Readonly<Record<string, unknown>>;
 }
 
 /** A handle for one audience. Call {@link Grant.fetch} instead of reading the token when you can. */
@@ -64,12 +80,19 @@ export interface LoginOptions {
   /** Returned from {@link AuthClient.finishLogin}. A route, not a token. Max 512 characters. */
   readonly appState?: string;
   readonly scope?: string;
-  readonly resource?: string;
+  readonly resource?: string | readonly string[];
+  /** RFC 9396. Each object must include a string `type`. */
+  readonly authorizationDetails?: readonly Record<string, unknown>[];
+  /** JARM. `query.jwt` puts the authorization response in a signed `response` parameter. */
+  readonly responseMode?: "query" | "query.jwt" | "fragment.jwt" | "form_post.jwt";
 }
 
 export interface LoginResult {
   readonly snapshot: SessionSnapshot;
   readonly appState?: string;
+  /** True when this result came from `prompt=none` and no interaction was required. */
+  readonly silent?: boolean;
+  readonly authorizationDetails?: readonly Record<string, unknown>[];
 }
 
 export interface LogoutOptions {

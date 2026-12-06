@@ -4,8 +4,12 @@
   "description": "Framework-agnostic TypeScript client for VerifyX sign-in and scoped API access.",
   "type": "module",
   "license": "MIT",
-  "engines": {
-    "node": ">=22"
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=22",
+      "onFail": "warn"
+    }
   },
   "sideEffects": false,
   "files": [
@@ -23,13 +27,18 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
+    "test:browser": "playwright test",
+    "browser:serve": "npm run build && node test/browser/serve.mjs",
     "example": "npm run dev --prefix examples/spa"
   },
   "dependencies": {
     "jose": "^6.1.3"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.10.1",
+    "publint": "^0.3.25",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   },

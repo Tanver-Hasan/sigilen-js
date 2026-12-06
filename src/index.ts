@@ -1,5 +1,5 @@
 export { isAuthorizationCallback } from "./callback.js";
-export { createAuthClient, type AuthClient, type AuthClientOptions } from "./client.js";
+export { createAuthClient, safeReturnTo, type AuthClient, type AuthClientOptions } from "./client.js";
 export { AuthError, isAuthError } from "./errors.js";
 export { createCodeChallenge, createCodeVerifier } from "./pkce.js";
 export {
@@ -11,4 +11,4 @@ export {
   type TokenCache,
   type TransactionStorage,
 } from "./storage.js";
-export type { ClientError, Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, User, UserInfo } from "./types.js";
+export type { ClientError, Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, TokenSet, User, UserInfo } from "./types.js";

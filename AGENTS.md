@@ -12,7 +12,7 @@ Instructions for any coding agent (Cursor, Claude Code, Codex, Copilot) working 
 | Samples | `examples/spa` (Vite, vanilla TypeScript) |
 | Verify | `npm test` · `npm run typecheck` · `npm run build` |
 | Runtime dependencies | `jose` only |
-| Open work | Epic #1. Each issue lists files, the failing test to write first, acceptance criteria, and what blocks it. |
+| Open work | None. Open an issue before the next change. |
 
 ## One repository per SDK
 
