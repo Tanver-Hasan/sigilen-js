@@ -1,7 +1,17 @@
-import { createLocalJWKSet, decodeJwt, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
+import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 import { encodeBase64Url } from "./base64url.js";
 import { AuthError } from "./errors.js";
 import type { User, UserInfo } from "./types.js";
+
+export const SUPPORTED_ALGS = ["ES256", "RS256", "PS256", "ML-DSA-65"] as const;
+
+export function algorithmsFor(advertised: readonly string[]): readonly string[] {
+  const allowed = advertised.length === 0 ? SUPPORTED_ALGS : SUPPORTED_ALGS.filter((alg) => advertised.includes(alg));
+  if (allowed.length === 0) {
+    throw new AuthError("unsupported_alg", "This client cannot verify the issuer's signing algorithms.");
+  }
+  return allowed;
+}
 
 export interface VerifiedAccessToken {
   readonly token: string;
@@ -72,14 +82,21 @@ export async function verifyIdToken(
     readonly nonce?: string;
     readonly now: Date;
     readonly clockSkewSeconds: number;
+    readonly algorithms: readonly string[];
   },
 ): Promise<VerifiedIdToken> {
+  const header = decodeProtectedHeader(token);
+  if (header.alg === "ML-DSA-65" && !(await mlDsaSupported())) {
+    throw new AuthError("unsupported_alg", "This browser cannot verify ML-DSA-65 ID tokens. Use ES256 or RS256 for browser apps.");
+  }
   const { payload, protectedHeader } = await verify(token, keys, {
     issuer: expected.issuer,
     audience: expected.clientId,
     clockTolerance: expected.clockSkewSeconds,
     currentDate: expected.now,
+    algorithms: expected.algorithms,
   });
+  assertAzp(payload, expected.clientId);
   if (expected.nonce !== undefined && payload["nonce"] !== expected.nonce) {
     throw new AuthError("invalid_token", "The ID token nonce did not match this sign-in.");
   }
@@ -113,14 +130,69 @@ export async function accessTokenHash(accessToken: string, alg: string): Promise
   return encodeBase64Url(bytes.slice(0, bytes.byteLength / 2));
 }
 
-/** True when the JWT `exp` is in the past. Does not trust any other claim. */
+/** Payload of a JWT this client already accepted. Unreadable input returns an empty object. */
+export function claimsOf(token: string): Record<string, unknown> {
+  try {
+    const claims: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(decodeJwt(token))) {
+      if (jsonClaim(value)) claims[key] = value;
+    }
+    return claims;
+  } catch {
+    return {};
+  }
+}
+
+/** True when the token should not be reused. An unreadable token is expired. */
 export function accessTokenExpired(token: string, nowMs: number, clockSkewSeconds: number): boolean {
   try {
     const payload = decodeJwt(token);
-    return typeof payload.exp === "number" && payload.exp * 1000 + clockSkewSeconds * 1000 <= nowMs;
+    if (typeof payload.exp !== "number") return true;
+    return payload.exp * 1000 + clockSkewSeconds * 1000 <= nowMs;
   } catch {
-    return false;
+    return true;
   }
+}
+
+export function expiresAtFromToken(token: string): number | undefined {
+  try {
+    const exp = decodeJwt(token).exp;
+    return typeof exp === "number" ? exp * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface AuthorizationResponseClaims {
+  readonly code?: string;
+  readonly state?: string;
+  readonly error?: string;
+  readonly iss?: string;
+}
+
+/** JARM: the authorization response is one signed JWT. */
+export async function verifyAuthorizationResponse(
+  token: string,
+  keys: JWTVerifyGetKey,
+  expected: { readonly issuer: string; readonly clientId: string; readonly now: Date; readonly clockSkewSeconds: number; readonly algorithms: readonly string[] },
+): Promise<AuthorizationResponseClaims> {
+  const { payload, protectedHeader } = await verify(token, keys, {
+    issuer: expected.issuer,
+    audience: expected.clientId,
+    clockTolerance: expected.clockSkewSeconds,
+    currentDate: expected.now,
+    algorithms: expected.algorithms,
+  });
+  const typ = protectedHeader.typ;
+  if (typ !== undefined && typ !== "oauth-authz-res+jwt" && typ !== "JWT") {
+    throw new AuthError("invalid_token", "The authorization response JWT type was not recognized.");
+  }
+  return {
+    ...(typeof payload["code"] === "string" ? { code: payload["code"] } : {}),
+    ...(typeof payload["state"] === "string" ? { state: payload["state"] } : {}),
+    ...(typeof payload["error"] === "string" ? { error: payload["error"] } : {}),
+    ...(typeof payload["iss"] === "string" ? { iss: payload["iss"] } : {}),
+  };
 }
 
 export function userInfoFromBody(body: unknown, expectedSubject: string | undefined): UserInfo {
@@ -172,16 +244,53 @@ async function verify(
     readonly audience: string;
     readonly clockTolerance: number;
     readonly currentDate: Date;
+    readonly algorithms?: readonly string[];
     readonly typ?: string;
   },
-): Promise<{ payload: JWTPayload; protectedHeader: { alg?: string } }> {
+): Promise<{ payload: JWTPayload; protectedHeader: { alg?: string; typ?: string } }> {
   try {
-    const result = await jwtVerify(token, keys, options);
+    const result = await jwtVerify(token, keys, {
+      issuer: options.issuer,
+      audience: options.audience,
+      clockTolerance: options.clockTolerance,
+      currentDate: options.currentDate,
+      ...(options.algorithms !== undefined ? { algorithms: [...options.algorithms] } : {}),
+      ...(options.typ !== undefined ? { typ: options.typ } : {}),
+    });
     return { payload: result.payload, protectedHeader: result.protectedHeader };
   } catch (error) {
     if (error instanceof errors.JWKSNoMatchingKey) throw error;
-    throw new AuthError("invalid_token", "The token could not be verified.");
+    throw new AuthError("invalid_token", "The token could not be verified.", { cause: error });
   }
+}
+
+function assertAzp(payload: JWTPayload, clientId: string): void {
+  const audience = payload.aud;
+  const azp = payload["azp"];
+  if (azp !== undefined && azp !== clientId) {
+    throw new AuthError("invalid_token", "The ID token azp did not match this client.");
+  }
+  if (Array.isArray(audience) && audience.length > 1 && azp !== clientId) {
+    throw new AuthError("invalid_token", "The ID token did not name this client as the authorized party.");
+  }
+}
+
+async function mlDsaSupported(): Promise<boolean> {
+  try {
+    await crypto.subtle.generateKey({ name: "ML-DSA-65" } as AlgorithmIdentifier, false, ["sign", "verify"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function jsonClaim(value: unknown): boolean {
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return true;
+  if (Array.isArray(value)) return value.every(jsonClaim);
+  if (typeof value === "object") {
+    return Object.values(value).every(jsonClaim);
+  }
+  return false;
 }
 
 function audiencesOf(payload: JWTPayload): readonly string[] {

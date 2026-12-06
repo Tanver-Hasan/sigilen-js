@@ -3,141 +3,241 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tenant sign-in | VerifyX sample</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>The winter edit · Marlow</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <a class="skip-link" href="#content">Skip to content</a>
-    <header>
-      <p class="mark">VerifyX</p>
+    <header class="top-bar">
+      <div class="bar-inner">
+        <a class="mark" href="#shop">Marlow</a>
+        <nav aria-label="Shop">
+          <a href="#shop" data-view="shop" aria-current="page">Shop</a>
+          <a href="#orders" data-view="orders">Orders <span id="bag-count" class="count" hidden>0</span></a>
+          <a href="#account" data-view="account">Account</a>
+        </nav>
+        <div class="bar-actions">
+          <a id="who" class="who" href="#account" hidden>
+            <span id="who-avatar" class="avatar avatar-sm" aria-hidden="true"></span>
+            <span id="who-name"></span>
+          </a>
+          <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
+          <button id="sign-in-bar" type="submit" form="setup">Sign in</button>
+        </div>
+      </div>
     </header>
-    <main>
-      <h1 id="content" tabindex="-1">Sign in to a tenant</h1>
-      <p>
-        This page is a public OAuth client. It sends you to your tenant’s hosted sign-in, then uses
-        <code>@verifyx/auth</code> to finish the code exchange. It never asks for a password or a client secret.
-      </p>
+    <main class="frame">
+      <p id="form-error" class="alert" role="alert" tabindex="-1" hidden></p>
+      <h1 id="content" tabindex="-1">The winter edit</h1>
 
-      <form id="setup" method="post" action="/" aria-labelledby="content">
-        <div class="field">
-          <label for="issuer">Issuer</label>
-          <p id="issuer-hint">The tenant issuer, such as <span>https://acme.verifyx.tanver.xyz</span>.</p>
-          <input
-            id="issuer"
-            name="issuer"
-            type="url"
-            required
-            inputmode="url"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            placeholder="https://acme.verifyx.tanver.xyz"
-            aria-describedby="issuer-hint"
-          />
-        </div>
-        <div class="field">
-          <label for="client-id">Client ID</label>
-          <p id="client-hint">A public client registered for the authorization code grant.</p>
-          <input
-            id="client-id"
-            name="clientId"
-            type="text"
-            required
-            maxlength="256"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            aria-describedby="client-hint"
-          />
-        </div>
-        <div class="field">
-          <label for="redirect">Redirect URI</label>
-          <p id="redirect-hint">Register this exact URI on the client. The sample serves it at http://localhost:5173/.</p>
-          <input
-            id="redirect"
-            name="redirectUri"
-            type="url"
-            required
-            inputmode="url"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            aria-describedby="redirect-hint"
-          />
-        </div>
-        <div class="field">
-          <label for="resource">API resource</label>
-          <p id="resource-hint">Optional. Leave empty to take an access token for the issuer and call userinfo.</p>
-          <input
-            id="resource"
-            name="resource"
-            type="url"
-            inputmode="url"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            placeholder="https://api.example.com"
-            aria-describedby="resource-hint"
-          />
-        </div>
-        <div class="field">
-          <label for="scope">Scope</label>
-          <input
-            id="scope"
-            name="scope"
-            type="text"
-            required
-            maxlength="512"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            value="openid profile email offline_access"
-          />
-        </div>
-        <fieldset aria-describedby="storage-hint">
-          <legend>Token storage</legend>
-          <p id="storage-hint">
-            Memory is cleared on reload. This tab keeps the refresh token in session storage until the tab closes.
-            Any script on this page can read that copy. This sample does not use local storage.
-          </p>
-          <div class="choice">
-            <input id="storage-memory" type="radio" name="storage" value="memory" checked />
-            <label for="storage-memory">Memory only</label>
+      <section id="shop">
+        <p class="lede">Three pieces for the table and the sofa.</p>
+        <div class="catalog">
+          <div class="catalog-grid">
+          <article class="product">
+            <div class="swatch swatch-clay" aria-hidden="true"></div>
+            <h2>Stoneware jug</h2>
+            <p>Holds a litre. Speckled clay, one handle.</p>
+            <p class="price">$48</p>
+            <button type="button" data-sku="jug" data-name="Stoneware jug" data-price="$48">Add to bag<span class="visually-hidden">, stoneware jug</span></button>
+          </article>
+          <article class="product">
+            <div class="swatch swatch-sage" aria-hidden="true"></div>
+            <h2>Linen throw</h2>
+            <p>Washed flax in oat, for the end of the bed.</p>
+            <p class="price">$96</p>
+            <button type="button" data-sku="throw" data-name="Linen throw" data-price="$96">Add to bag<span class="visually-hidden">, linen throw</span></button>
+          </article>
+          <article class="product">
+            <div class="swatch swatch-sand" aria-hidden="true"></div>
+            <h2>Oak tray</h2>
+            <p>Small, for keys in the hall.</p>
+            <p class="price">$64</p>
+            <button type="button" data-sku="tray" data-name="Oak tray" data-price="$64">Add to bag<span class="visually-hidden">, oak tray</span></button>
+          </article>
           </div>
-          <div class="choice">
-            <input id="storage-session" type="radio" name="storage" value="session" />
-            <label for="storage-session">This tab</label>
-          </div>
-        </fieldset>
-        <p id="form-error" role="alert" hidden></p>
-        <button id="sign-in" type="submit">Continue to VerifyX</button>
-      </form>
+        </div>
+        <p id="bag-status" class="note" role="status"></p>
+      </section>
 
-      <section id="session" hidden aria-labelledby="session-heading">
-        <h2 id="session-heading">Session</h2>
-        <p id="session-status" role="status"></p>
-        <dl>
-          <dt>Subject</dt>
-          <dd id="user-sub"></dd>
-          <dt>Name</dt>
-          <dd id="user-name"></dd>
-          <dt>Email</dt>
-          <dd id="user-email"></dd>
-        </dl>
-        <h3>Scopes on the access token</h3>
-        <ul id="scopes"></ul>
-        <div class="actions">
-          <button id="profile" type="button">Read profile</button>
-          <button id="sign-out" type="button">Sign out</button>
+      <section id="orders" hidden>
+        <div id="orders-guest">
+          <p class="lede">Sign in to see your bag and the orders you have placed.</p>
+          <button type="submit" form="setup">Sign in</button>
         </div>
-        <pre id="profile-body" hidden></pre>
+        <div id="orders-member" hidden>
+          <h2>In your bag</h2>
+          <p id="bag-empty" class="lede">Your bag is empty.</p>
+          <ul id="bag" class="lines" role="list"></ul>
+          <button id="place" type="button" hidden>Place order</button>
+          <h2>Placed</h2>
+          <p id="placed-empty" class="lede">Nothing on the way.</p>
+          <ul id="placed" class="lines" role="list"></ul>
+          <p id="orders-note" class="note" role="status"></p>
+        </div>
+      </section>
+
+      <section id="account" hidden>
+        <div id="account-guest">
+          <p class="lede">Sign in to see your profile, the token claims, and the tokens from this session.</p>
+          <button type="submit" form="setup">Sign in</button>
+        </div>
+        <div id="account-member" hidden>
+          <div class="profile-card">
+            <div id="account-avatar" class="avatar" aria-hidden="true"></div>
+            <div>
+              <p id="account-name" class="display"></p>
+              <p id="account-email" class="lede"></p>
+            </div>
+          </div>
+          <h2>Profile</h2>
+          <dl id="profile-fields" class="facts"></dl>
+          <h2>ID token claims</h2>
+          <dl id="id-claims" class="facts"></dl>
+          <div class="token-block">
+            <h3>ID token</h3>
+            <div class="copyable">
+              <pre id="id-token" tabindex="0"></pre>
+              <span class="copy">
+                <button type="button" class="copy-button icon" command="--copy" commandfor="id-token" aria-label="Copy ID token"></button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+          </div>
+          <h2>Access token claims</h2>
+          <dl id="access-claims" class="facts"></dl>
+          <div class="token-block">
+            <h3>Access token</h3>
+            <div class="copyable">
+              <pre id="access-token" tabindex="0"></pre>
+              <span class="copy">
+                <button type="button" class="copy-button icon" command="--copy" commandfor="access-token" aria-label="Copy access token"></button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+          </div>
+          <div class="token-block">
+            <h3>Refresh token</h3>
+            <div class="copyable">
+              <pre id="refresh-token" tabindex="0"></pre>
+              <span class="copy">
+                <button type="button" class="copy-button icon" command="--copy" commandfor="refresh-token" aria-label="Copy refresh token"></button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+          </div>
+          <p class="hint">Shown so you can inspect this sign-in. Do not paste a token into another site.</p>
+          <p id="account-note" class="note" role="status"></p>
+        </div>
       </section>
     </main>
+    <footer class="frame">
+      <details id="connection" class="more">
+        <summary>Tenant setup</summary>
+        <form id="setup" method="post" action="/">
+          <div class="field">
+            <label for="issuer">Issuer <span aria-hidden="true">*</span></label>
+            <p id="issuer-hint" class="hint">The tenant issuer, such as https://acme.verifyx.tanver.xyz.</p>
+            <input
+              id="issuer"
+              name="issuer"
+              type="url"
+              required
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="https://acme.verifyx.tanver.xyz"
+              aria-describedby="issuer-hint"
+            />
+          </div>
+          <div class="field">
+            <label for="client-id">Client ID <span aria-hidden="true">*</span></label>
+            <p id="client-hint" class="hint">A public client registered for the authorization code grant.</p>
+            <input
+              id="client-id"
+              name="clientId"
+              type="text"
+              required
+              maxlength="256"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              aria-describedby="client-hint"
+            />
+          </div>
+          <div class="field">
+            <label for="scope">Scope <span aria-hidden="true">*</span></label>
+            <input
+              id="scope"
+              name="scope"
+              type="text"
+              required
+              maxlength="512"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              value="openid profile email offline_access"
+            />
+          </div>
+          <div class="field">
+            <label for="resource">API resource</label>
+            <p id="resource-hint" class="hint">Optional. When set, Orders asks this origin for a list.</p>
+            <input
+              id="resource"
+              name="resource"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="https://api.example.com"
+              aria-describedby="resource-hint"
+            />
+          </div>
+          <div class="field">
+            <label for="redirect">Redirect URI <span aria-hidden="true">*</span></label>
+            <p id="redirect-hint" class="hint">Register this exact URI on the client.</p>
+            <input
+              id="redirect"
+              name="redirectUri"
+              type="url"
+              required
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="done"
+              aria-describedby="redirect-hint"
+            />
+          </div>
+          <fieldset aria-describedby="storage-hint">
+            <legend>Token storage</legend>
+            <p id="storage-hint" class="hint">
+              Memory clears on reload. This tab keeps the refresh token until the tab closes. Any script on this page can read that copy.
+            </p>
+            <div class="choice">
+              <input id="storage-memory" type="radio" name="storage" value="memory" checked />
+              <label for="storage-memory">Memory only</label>
+            </div>
+            <div class="choice">
+              <input id="storage-session" type="radio" name="storage" value="session" />
+              <label for="storage-session">This tab</label>
+            </div>
+          </fieldset>
+        </form>
+      </details>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

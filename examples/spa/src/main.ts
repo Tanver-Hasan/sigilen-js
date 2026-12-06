@@ -5,9 +5,14 @@ import {
   sessionTokenCache,
   type AuthClient,
   type SessionSnapshot,
+  type TokenSet,
+  type User,
+  type UserInfo,
 } from "@verifyx/auth";
 
 const CONFIG_KEY = "verifyx.example.config";
+const BAG_KEY = "marlow.bag";
+const PLACED_KEY = "marlow.orders";
 
 interface AppConfig {
   readonly issuer: string;
@@ -18,12 +23,33 @@ interface AppConfig {
   readonly storage: "memory" | "session";
 }
 
+interface Line {
+  readonly sku: string;
+  readonly name: string;
+  readonly price: string;
+  readonly qty: number;
+}
+
+type View = "shop" | "orders" | "account";
+
+const TITLES: Record<View, string> = {
+  shop: "The winter edit",
+  orders: "Your orders",
+  account: "Account",
+};
+
 const form = requiredElement<HTMLFormElement>("#setup");
-const sessionSection = requiredElement<HTMLElement>("#session");
+const connection = requiredElement<HTMLDetailsElement>("#connection");
 const formError = requiredElement<HTMLElement>("#form-error");
-const signIn = requiredElement<HTMLButtonElement>("#sign-in");
-const status = requiredElement<HTMLElement>("#session-status");
-const profileBody = requiredElement<HTMLElement>("#profile-body");
+const signInBar = requiredElement<HTMLButtonElement>("#sign-in-bar");
+const signOut = requiredElement<HTMLButtonElement>("#sign-out");
+const who = requiredElement<HTMLAnchorElement>("#who");
+const whoName = requiredElement<HTMLElement>("#who-name");
+const whoAvatar = requiredElement<HTMLElement>("#who-avatar");
+const heading = requiredElement<HTMLHeadingElement>("#content");
+const bagStatus = requiredElement<HTMLElement>("#bag-status");
+const bagCount = requiredElement<HTMLElement>("#bag-count");
+const nav = requiredElement<HTMLElement>("nav");
 
 const fields = {
   issuer: requiredInput("issuer"),
@@ -36,6 +62,7 @@ const fields = {
 fields.redirect.value = `${location.origin}${location.pathname}`;
 const saved = readConfig();
 if (saved !== null) applyConfig(saved);
+else applyEnvDefaults();
 
 let client: AuthClient | null = null;
 
@@ -44,18 +71,45 @@ form.addEventListener("submit", (event) => {
   clearFieldErrors();
   if (!form.reportValidity()) {
     const invalid = form.querySelector<HTMLInputElement>(":invalid");
+    const details = invalid?.closest("details");
+    if (details instanceof HTMLDetailsElement) details.open = true;
     invalid?.focus();
     return;
   }
   const config = configFromForm();
   sessionStorage.setItem(CONFIG_KEY, JSON.stringify(config));
-  signIn.disabled = true;
+  setSigningIn(true);
   void start(config);
 });
 
-document.querySelector("#profile")?.addEventListener("click", () => {
-  void readProfile();
+nav.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest("a") : null;
+  const view = link?.dataset["view"];
+  if (view !== "shop" && view !== "orders" && view !== "account") return;
+  event.preventDefault();
+  history.pushState(null, "", `#${view}`);
+  showView(view, true);
 });
+
+window.addEventListener("hashchange", () => {
+  showView(viewFromHash(), true);
+});
+
+document.querySelector(".catalog-grid")?.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("button") : null;
+  if (!(button instanceof HTMLButtonElement)) return;
+  const sku = button.dataset["sku"];
+  const name = button.dataset["name"];
+  const price = button.dataset["price"];
+  if (sku === undefined || name === undefined || price === undefined) return;
+  addLine(sku, name, price);
+  bagStatus.textContent = `${name} added to your bag.`;
+});
+
+document.querySelector("#place")?.addEventListener("click", () => {
+  void placeOrder();
+});
+
 document.querySelector("#sign-out")?.addEventListener("click", () => {
   void client?.logout({ returnTo: fields.redirect.value });
 });
@@ -74,25 +128,17 @@ if (initial !== null) {
   });
 }
 
+showView(viewFromHash(), false);
+updateCount();
+installCopy();
+
 async function start(config: AppConfig): Promise<void> {
   try {
     client = openClient(config);
     await client.startLogin();
   } catch (error) {
-    signIn.disabled = false;
+    setSigningIn(false);
     showFormError(error);
-  }
-}
-
-async function readProfile(): Promise<void> {
-  if (client === null) return;
-  try {
-    const profile = await client.fetchUser();
-    profileBody.hidden = false;
-    profileBody.textContent = JSON.stringify(profile, null, 2);
-    document.title = "Profile | VerifyX sample";
-  } catch (error) {
-    status.textContent = message(error);
   }
 }
 
@@ -104,31 +150,427 @@ function openClient(config: AppConfig): AuthClient {
     scope: config.scope,
     ...(config.resource.length > 0 ? { resource: config.resource } : {}),
     tokenCache: config.storage === "session" ? sessionTokenCache() : memoryTokenCache(),
+    fetch: tenantFetch(config.issuer),
   });
 }
 
-function showSession(auth: AuthClient): void {
-  const snapshot = auth.getSnapshot();
-  form.hidden = true;
-  sessionSection.hidden = false;
-  document.title = "Signed in | VerifyX sample";
-  renderSnapshot(snapshot, auth);
+/** Dev-only. The browser cannot read the tenant directly, so the dev server forwards the call. */
+function tenantFetch(issuer: string): typeof fetch {
+  return (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (import.meta.env.DEV && url.startsWith(issuer)) {
+      return fetch(`/tenant-proxy${url.slice(issuer.length)}`, init);
+    }
+    return fetch(input, init);
+  };
 }
 
-function renderSnapshot(snapshot: SessionSnapshot, auth: AuthClient): void {
-  const user = snapshot.user;
-  text("#user-sub", user?.sub ?? "");
-  text("#user-name", user?.name ?? "");
-  text("#user-email", user?.email ?? "");
-  status.textContent = snapshot.error === null ? "Signed in." : `Signed in, with ${snapshot.error.code}.`;
-  const list = document.querySelector("#scopes");
-  if (list === null) return;
-  list.replaceChildren();
-  for (const scope of fields.scope.value.split(" ").filter((part) => part.length > 0)) {
-    const item = document.createElement("li");
-    item.textContent = auth.hasScope(scope) ? scope : `${scope} (not granted)`;
-    list.append(item);
+function showSession(auth: AuthClient): void {
+  const user = auth.getSnapshot().user;
+  paintIdentity(user?.name ?? user?.email ?? "Member", user?.email ?? "", user?.picture);
+  signInBar.hidden = true;
+  signOut.hidden = false;
+  setSigningIn(false);
+  const view = viewFromHash();
+  if (view === "orders") void renderOrders();
+  if (view === "account") void renderAccount(auth.getSnapshot());
+}
+
+function showView(view: View, moveFocus: boolean): void {
+  for (const name of ["shop", "orders", "account"] as const) {
+    const section = document.querySelector(`#${name}`);
+    if (section instanceof HTMLElement) section.hidden = name !== view;
   }
+  nav.querySelectorAll("a").forEach((link) => {
+    if (link.dataset["view"] === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  heading.textContent = TITLES[view];
+  document.title = `${TITLES[view]} · Marlow`;
+  if (moveFocus) heading.focus();
+  if (view === "orders") void renderOrders();
+  if (view === "account" && client !== null) void renderAccount(client.getSnapshot());
+  else if (view === "account") showAccountGuest();
+}
+
+async function renderOrders(): Promise<void> {
+  const guest = requiredElement<HTMLElement>("#orders-guest");
+  const member = requiredElement<HTMLElement>("#orders-member");
+  const signedIn = client?.getSnapshot().status === "authenticated";
+  guest.hidden = signedIn;
+  member.hidden = !signedIn;
+  if (!signedIn || client === null) return;
+  paintLines("#bag", readLines(BAG_KEY), "#bag-empty");
+  const place = requiredElement<HTMLButtonElement>("#place");
+  place.hidden = readLines(BAG_KEY).length === 0;
+  paintLines("#placed", readLines(PLACED_KEY), "#placed-empty");
+  const note = requiredElement<HTMLElement>("#orders-note");
+  const remote = await loadRemoteOrders(client);
+  if (remote === null) {
+    note.textContent = "";
+    return;
+  }
+  if (remote.length === 0) {
+    note.textContent = "The shop API returned no orders.";
+    return;
+  }
+  const list = requiredElement<HTMLElement>("#placed");
+  const empty = requiredElement<HTMLElement>("#placed-empty");
+  empty.hidden = true;
+  list.replaceChildren();
+  for (const line of remote) list.append(lineItem(line.name, line.price));
+  note.textContent = "Orders loaded from the shop API.";
+}
+
+async function loadRemoteOrders(auth: AuthClient): Promise<Line[] | null> {
+  const config = configFromForm();
+  const url = import.meta.env.VITE_VERIFYX_API ?? (config.resource.length > 0 ? config.resource : "");
+  if (url.length === 0) return null;
+  try {
+    const response = await auth.fetch(url);
+    if (!response.ok) return null;
+    return linesFromJson(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+let accountGeneration = 0;
+
+function renderAccount(snapshot: SessionSnapshot): void {
+  const generation = ++accountGeneration;
+  const guest = requiredElement<HTMLElement>("#account-guest");
+  const member = requiredElement<HTMLElement>("#account-member");
+  if (snapshot.status !== "authenticated" || client === null) {
+    showAccountGuest();
+    return;
+  }
+  guest.hidden = true;
+  member.hidden = false;
+  const user = snapshot.user;
+  paintIdentity(user?.name ?? user?.email ?? "Member", user?.email ?? "", user?.picture);
+  paintProfile(user);
+  text("#account-note", "");
+  void loadAccount(snapshot, generation);
+}
+
+async function loadAccount(snapshot: SessionSnapshot, generation: number): Promise<void> {
+  if (client === null) return;
+  const auth = client;
+  const [tokensResult, profileResult] = await Promise.allSettled([auth.getTokens(), auth.fetchUser()]);
+  if (generation !== accountGeneration) return;
+  if (tokensResult.status === "fulfilled") paintTokens(tokensResult.value);
+  else text("#account-note", message(tokensResult.reason));
+  if (profileResult.status === "fulfilled") {
+    const profile = profileResult.value;
+    paintIdentity(profile.name ?? profile.email ?? snapshot.user?.name ?? "Member", profile.email ?? snapshot.user?.email ?? "", profile.picture ?? snapshot.user?.picture);
+    paintProfile(profile);
+  } else if (tokensResult.status === "fulfilled") {
+    text("#account-note", message(profileResult.reason));
+  }
+}
+
+function paintIdentity(name: string, email: string, picture: string | undefined): void {
+  who.hidden = false;
+  whoName.textContent = name;
+  text("#account-name", name);
+  const emailNode = requiredElement<HTMLElement>("#account-email");
+  emailNode.textContent = email;
+  emailNode.hidden = email.length === 0;
+  paintAvatar(whoAvatar, name, picture);
+  paintAvatar(requiredElement<HTMLElement>("#account-avatar"), name, picture);
+}
+
+function paintAvatar(root: HTMLElement, name: string, picture: string | undefined): void {
+  root.replaceChildren();
+  if (picture !== undefined && isPictureUrl(picture)) {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.src = picture;
+    image.addEventListener("error", () => {
+      root.replaceChildren(initialsNode(name));
+    });
+    root.append(image);
+    return;
+  }
+  root.append(initialsNode(name));
+}
+
+function initialsNode(name: string): HTMLSpanElement {
+  const node = document.createElement("span");
+  node.textContent = initials(name);
+  return node;
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter((part) => part.length > 0);
+  const first = parts[0];
+  const second = parts[1];
+  if (first === undefined) return "?";
+  if (second === undefined) return first.slice(0, 2).toUpperCase();
+  return `${first.slice(0, 1)}${second.slice(0, 1)}`.toUpperCase();
+}
+
+function isPictureUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+const PROFILE_ROWS: readonly { readonly label: string; readonly icon: string; readonly key: string }[] = [
+  { label: "Name", icon: "fact-user", key: "name" },
+  { label: "Given name", icon: "fact-user", key: "givenName" },
+  { label: "Family name", icon: "fact-user", key: "familyName" },
+  { label: "Email", icon: "fact-mail", key: "email" },
+  { label: "Email verified", icon: "fact-check", key: "emailVerified" },
+  { label: "Phone", icon: "fact-phone", key: "phoneNumber" },
+  { label: "Phone verified", icon: "fact-check", key: "phoneNumberVerified" },
+  { label: "Locale", icon: "fact-locale", key: "locale" },
+  { label: "Subject", icon: "fact-id", key: "sub" },
+];
+
+function paintProfile(profile: User | UserInfo | null): void {
+  const source: Record<string, unknown> = profile === null ? {} : { ...profile };
+  const list = requiredElement<HTMLDListElement>("#profile-fields");
+  list.replaceChildren();
+  for (const row of PROFILE_ROWS) {
+    const value = fieldText(source[row.key]);
+    list.append(fact(row.label, row.icon, value.length > 0 ? value : "Not provided"));
+  }
+}
+
+function fieldText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return "";
+}
+
+function paintTokens(tokens: TokenSet): void {
+  paintClaims("#id-claims", tokens.idClaims);
+  paintClaims("#access-claims", tokens.accessClaims);
+  textBlock("#id-token", tokens.idToken ?? "No ID token on this session.");
+  textBlock("#access-token", tokens.accessToken);
+  textBlock("#refresh-token", tokens.refreshToken ?? "No refresh token on this session.");
+}
+
+function paintClaims(selector: string, claims: Readonly<Record<string, unknown>>): void {
+  const list = requiredElement<HTMLDListElement>(selector);
+  list.replaceChildren();
+  const keys = Object.keys(claims).sort((left, right) => claimOrder(left) - claimOrder(right) || left.localeCompare(right));
+  if (keys.length === 0) {
+    list.append(fact("Claims", "fact-id", "None on this token."));
+    return;
+  }
+  for (const key of keys) list.append(fact(key, "fact-id", claimText(key, claims[key])));
+}
+
+const CLAIM_ORDER = ["iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "name", "given_name", "family_name", "email", "email_verified", "scope", "client_id"];
+
+function claimOrder(key: string): number {
+  const index = CLAIM_ORDER.indexOf(key);
+  return index === -1 ? CLAIM_ORDER.length : index;
+}
+
+function claimText(key: string, value: unknown): string {
+  if (typeof value === "number" && (key === "exp" || key === "iat" || key === "nbf" || key === "auth_time")) {
+    const date = new Date(value * 1000);
+    return Number.isNaN(date.getTime()) ? String(value) : `${value} (${date.toISOString()})`;
+  }
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  return JSON.stringify(value);
+}
+
+function fact(label: string, icon: string, value: string): HTMLDivElement {
+  const row = document.createElement("div");
+  const term = document.createElement("dt");
+  const name = document.createElement("span");
+  const detail = document.createElement("dd");
+  term.className = `icon-start ${icon}`;
+  name.textContent = label;
+  detail.textContent = value;
+  term.append(name);
+  row.append(term, detail);
+  return row;
+}
+
+function textBlock(selector: string, value: string): void {
+  const node = document.querySelector(selector);
+  if (node !== null) node.textContent = value;
+}
+
+function installCopy(): void {
+  if ("CommandEvent" in window) {
+    document.addEventListener(
+      "command",
+      (event) => {
+        if (!isCopyCommand(event)) return;
+        void copyText(event.source, event.target, event.command);
+      },
+      true,
+    );
+    return;
+  }
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const button = event.target.closest("button[command^='--copy']");
+    if (!(button instanceof HTMLButtonElement)) return;
+    const id = button.getAttribute("commandfor");
+    const target = id === null ? null : document.getElementById(id);
+    if (target !== null) void copyText(button, target, button.getAttribute("command") ?? "--copy");
+  });
+}
+
+interface CopyCommand extends Event {
+  readonly command: string;
+  readonly source: HTMLButtonElement;
+}
+
+function isCopyCommand(event: Event): event is CopyCommand {
+  if (!("command" in event) || typeof event.command !== "string" || !event.command.startsWith("--copy")) return false;
+  return "source" in event && event.source instanceof HTMLButtonElement;
+}
+
+const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
+async function copyText(button: HTMLButtonElement, target: EventTarget | null, command: string): Promise<void> {
+  if (!(target instanceof HTMLElement) || command === "--copy-selection") return;
+  const text = target.innerText.trim();
+  if (text.length === 0) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopy(button, true);
+  } catch {
+    reportCopy(button, false);
+  }
+}
+
+function reportCopy(button: HTMLButtonElement, ok: boolean): void {
+  const tip = button.nextElementSibling;
+  if (!(tip instanceof HTMLElement)) return;
+  const pending = copyTimers.get(button);
+  if (pending !== undefined) window.clearTimeout(pending);
+  button.removeAttribute("data-copied");
+  button.removeAttribute("data-failed");
+  tip.textContent = "";
+  void button.offsetWidth;
+  button.setAttribute(ok ? "data-copied" : "data-failed", "");
+  requestAnimationFrame(() => {
+    tip.textContent = ok ? "Copied" : "Copy failed";
+  });
+  copyTimers.set(
+    button,
+    window.setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      tip.textContent = "";
+    }, 2000),
+  );
+}
+
+function showAccountGuest(): void {
+  requiredElement<HTMLElement>("#account-guest").hidden = false;
+  requiredElement<HTMLElement>("#account-member").hidden = true;
+}
+
+async function placeOrder(): Promise<void> {
+  if (client?.getSnapshot().status !== "authenticated") {
+    history.pushState(null, "", "#account");
+    showView("account", true);
+    return;
+  }
+  const bag = readLines(BAG_KEY);
+  if (bag.length === 0) return;
+  const placed = readLines(PLACED_KEY);
+  writeLines(PLACED_KEY, [...bag, ...placed]);
+  writeLines(BAG_KEY, []);
+  updateCount();
+  await renderOrders();
+  text("#orders-note", "Order placed.");
+}
+
+function addLine(sku: string, name: string, price: string): void {
+  const bag = readLines(BAG_KEY);
+  const existing = bag.find((line) => line.sku === sku);
+  const next = existing === undefined ? [...bag, { sku, name, price, qty: 1 }] : bag.map((line) => (line.sku === sku ? { ...line, qty: line.qty + 1 } : line));
+  writeLines(BAG_KEY, next);
+  updateCount();
+}
+
+function updateCount(): void {
+  const count = readLines(BAG_KEY).reduce((sum, line) => sum + line.qty, 0);
+  bagCount.hidden = count === 0;
+  bagCount.textContent = String(count);
+}
+
+function paintLines(listId: string, lines: readonly Line[], emptyId: string): void {
+  const list = requiredElement<HTMLElement>(listId);
+  const empty = requiredElement<HTMLElement>(emptyId);
+  list.replaceChildren();
+  empty.hidden = lines.length > 0;
+  for (const line of lines) {
+    const label = line.qty > 1 ? `${line.name} × ${line.qty}` : line.name;
+    list.append(lineItem(label, line.price));
+  }
+}
+
+function lineItem(name: string, price: string): HTMLLIElement {
+  const item = document.createElement("li");
+  const title = document.createElement("span");
+  const amount = document.createElement("span");
+  title.textContent = name;
+  amount.textContent = price;
+  item.append(title, amount);
+  return item;
+}
+
+function linesFromJson(body: unknown): Line[] | null {
+  if (!Array.isArray(body)) return null;
+  const lines: Line[] = [];
+  for (const item of body) {
+    if (typeof item !== "object" || item === null) return null;
+    const record = item as Record<string, unknown>;
+    const name = record["name"] ?? record["title"];
+    if (typeof name !== "string" || name.length === 0) return null;
+    const price = record["price"] ?? record["total"] ?? record["status"] ?? "";
+    lines.push({
+      sku: typeof record["id"] === "string" ? record["id"] : name,
+      name,
+      price: typeof price === "string" ? price : "",
+      qty: 1,
+    });
+  }
+  return lines;
+}
+
+function readLines(key: string): Line[] {
+  const raw = sessionStorage.getItem(key);
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isLine);
+  } catch {
+    return [];
+  }
+}
+
+function isLine(value: unknown): value is Line {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record["sku"] === "string" && typeof record["name"] === "string" && typeof record["price"] === "string" && typeof record["qty"] === "number";
+}
+
+function writeLines(key: string, lines: readonly Line[]): void {
+  sessionStorage.setItem(key, JSON.stringify(lines));
+}
+
+function viewFromHash(): View {
+  const name = location.hash.replace("#", "");
+  if (name === "orders" || name === "account" || name === "shop") return name;
+  return "shop";
 }
 
 function configFromForm(): AppConfig {
@@ -141,6 +583,17 @@ function configFromForm(): AppConfig {
     scope: fields.scope.value.trim(),
     storage: storage === "session" ? "session" : "memory",
   };
+}
+
+function applyEnvDefaults(): void {
+  const issuer = import.meta.env.VITE_VERIFYX_ISSUER;
+  const clientId = import.meta.env.VITE_VERIFYX_CLIENT_ID;
+  const resource = import.meta.env.VITE_VERIFYX_RESOURCE;
+  const scope = import.meta.env.VITE_VERIFYX_SCOPE;
+  if (issuer !== undefined && issuer.length > 0) fields.issuer.value = issuer;
+  if (clientId !== undefined && clientId.length > 0) fields.clientId.value = clientId;
+  if (resource !== undefined && resource.length > 0) fields.resource.value = resource;
+  if (scope !== undefined && scope.length > 0) fields.scope.value = scope;
 }
 
 function applyConfig(config: AppConfig): void {
@@ -178,25 +631,35 @@ function isConfig(value: unknown): value is AppConfig {
   );
 }
 
-function clearFieldErrors(): void {
-  formError.hidden = true;
-  formError.textContent = "";
-  form.querySelectorAll("input").forEach((input) => {
-    input.removeAttribute("aria-invalid");
+function setSigningIn(active: boolean): void {
+  document.querySelectorAll<HTMLButtonElement>('button[form="setup"]').forEach((button) => {
+    button.disabled = active;
+    if (button.textContent === "Sign in" || button.textContent === "Opening sign-in…") {
+      button.textContent = active ? "Opening sign-in…" : "Sign in";
+    }
   });
 }
 
+function clearFieldErrors(): void {
+  formError.hidden = true;
+  formError.textContent = "";
+}
+
 function showFormError(error: unknown): void {
+  connection.open = true;
   formError.hidden = false;
   formError.textContent = message(error);
-  const issuer = fields.issuer;
-  issuer.setAttribute("aria-invalid", "true");
-  issuer.focus();
+  formError.focus();
 }
 
 function message(error: unknown): string {
   if (error instanceof AuthError) return `${error.code}: ${error.message}`;
   return "Sign-in could not be completed.";
+}
+
+function text(selector: string, value: string): void {
+  const node = document.querySelector(selector);
+  if (node !== null) node.textContent = value;
 }
 
 function requiredElement<T extends Element>(selector: string): T {
@@ -207,9 +670,4 @@ function requiredElement<T extends Element>(selector: string): T {
 
 function requiredInput(id: string): HTMLInputElement {
   return requiredElement<HTMLInputElement>(`#${id}`);
-}
-
-function text(selector: string, value: string): void {
-  const node = document.querySelector(selector);
-  if (node !== null) node.textContent = value;
 }

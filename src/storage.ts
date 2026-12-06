@@ -8,12 +8,26 @@ export interface TransactionStorage {
 /**
  * Tokens this client may persist. A custom cache is the only supported place
  * for a refresh token that must survive a reload. Do not use localStorage.
+ * A cache shared by more than one tab must return the latest write.
  */
+export interface StoredAccessToken {
+  readonly audience: string;
+  readonly token: string;
+  readonly scope: string;
+  readonly expiresAt: number;
+  readonly tokenType?: "Bearer" | "DPoP";
+}
+
 export interface StoredSession {
   readonly accessToken?: string;
   readonly refreshToken?: string;
   readonly idToken?: string;
   readonly resource?: string;
+  readonly resources?: readonly string[];
+  readonly tokens?: readonly StoredAccessToken[];
+  readonly scope?: string;
+  readonly expiresAt?: number;
+  readonly authTime?: number;
 }
 
 export interface TokenCache {
@@ -99,13 +113,44 @@ function parseStoredSession(raw: string): StoredSession | null {
   const refreshToken = boundedString(parsed["refreshToken"], 4096);
   const idToken = boundedString(parsed["idToken"], 8192);
   const resource = boundedString(parsed["resource"], 512);
-  if (accessToken === undefined && refreshToken === undefined) return null;
+  const scope = boundedString(parsed["scope"], 512);
+  const resources = stringList(parsed["resources"]);
+  const tokens = storedTokens(parsed["tokens"]);
+  const expiresAt = typeof parsed["expiresAt"] === "number" && Number.isFinite(parsed["expiresAt"]) ? parsed["expiresAt"] : undefined;
+  const authTime = typeof parsed["authTime"] === "number" && Number.isInteger(parsed["authTime"]) ? parsed["authTime"] : undefined;
+  if (accessToken === undefined && refreshToken === undefined && (tokens === undefined || tokens.length === 0)) return null;
   return {
     ...(accessToken !== undefined ? { accessToken } : {}),
     ...(refreshToken !== undefined ? { refreshToken } : {}),
     ...(idToken !== undefined ? { idToken } : {}),
     ...(resource !== undefined ? { resource } : {}),
+    ...(resources !== undefined ? { resources } : {}),
+    ...(tokens !== undefined ? { tokens } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(authTime !== undefined ? { authTime } : {}),
   };
+}
+
+function stringList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.length > 0 && item.length <= 512)) return undefined;
+  return value;
+}
+
+function storedTokens(value: unknown): readonly StoredAccessToken[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const tokens: StoredAccessToken[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return undefined;
+    const audience = boundedString(item["audience"], 512);
+    const token = boundedString(item["token"], 8192);
+    const scope = boundedString(item["scope"], 512);
+    const expiresAt = item["expiresAt"];
+    if (audience === undefined || token === undefined || scope === undefined || typeof expiresAt !== "number") return undefined;
+    const tokenType = item["tokenType"] === "DPoP" ? "DPoP" : item["tokenType"] === "Bearer" ? "Bearer" : undefined;
+    tokens.push({ audience, token, scope, expiresAt, ...(tokenType !== undefined ? { tokenType } : {}) });
+  }
+  return tokens;
 }
 
 function boundedString(value: unknown, max: number): string | undefined {

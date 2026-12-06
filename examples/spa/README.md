@@ -1,6 +1,6 @@
 # Tenant sample
 
-A public browser client for one VerifyX tenant. Sign-in happens on the tenant. This page only starts the code grant and reads the session through `@verifyx/auth`.
+Marlow is a small shop. The catalog is public. Sign-in, through `@verifyx/auth`, opens the bag, orders, and account. Account shows the profile, the ID token and access token claims, and the tokens for this sign-in. If an API resource is set, Orders loads a JSON list from that origin.
 
 ## Register the client
 
