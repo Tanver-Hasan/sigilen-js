@@ -1,0 +1,178 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  background: #f6f7f4;
+  color: #1c1b19;
+}
+
+body {
+  margin: 0;
+  padding: 1.5rem;
+}
+
+main {
+  max-width: 40rem;
+  margin-inline: auto;
+}
+
+.mark {
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+h1 {
+  font-size: 2rem;
+  line-height: 1.2;
+  margin-block: 0.25rem 0.75rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+  margin-block-end: 1.5rem;
+}
+
+fieldset {
+  border: 1px solid #767676;
+  margin: 0 0 1.5rem;
+  padding: 1rem;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 48px;
+}
+
+label {
+  font-weight: 600;
+}
+
+input[type="url"],
+input[type="text"] {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 48px;
+  padding: 0.75rem;
+  border: 1px solid #767676;
+  border-radius: 0.25rem;
+  background: #fff;
+  color: inherit;
+}
+
+p {
+  margin-block: 0 0.75rem;
+}
+
+button {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 48px;
+  padding-inline: 1rem;
+  border-radius: 0.25rem;
+  border: 1px solid #1c1b19;
+  background: #1c1b19;
+  color: #fff;
+}
+
+button[type="button"] {
+  background: #fff;
+  color: #1c1b19;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+:where(a, button, input):focus-visible {
+  outline: 3px solid #0b57d0;
+  outline-offset: 3px;
+}
+
+input:user-invalid {
+  border-color: #b42318;
+}
+
+#form-error {
+  color: #8a1c12;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: 8rem 1fr;
+  gap: 0.25rem 1rem;
+}
+
+dt {
+  font-weight: 600;
+}
+
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #fff;
+  border: 1px solid #767676;
+  padding: 1rem;
+}
+
+.skip-link:where(:not(:focus-within, :active)) {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.skip-link:focus {
+  position: fixed;
+  inset-block-start: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 1;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  background: #fff;
+  color: #1c1b19;
+  clip-path: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #151613;
+    color: #f4f1ea;
+  }
+
+  input[type="url"],
+  input[type="text"],
+  pre,
+  button[type="button"] {
+    background: #221f1b;
+    color: inherit;
+  }
+
+  button {
+    background: #f4f1ea;
+    color: #151613;
+    border-color: #f4f1ea;
+  }
+}
+
+@media (pointer: coarse) {
+  input[type="url"],
+  input[type="text"],
+  button {
+    min-block-size: 52px;
+  }
+}

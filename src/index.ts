@@ -1,3 +1,4 @@
+export { isAuthorizationCallback } from "./callback.js";
 export { createAuthClient, type AuthClient, type AuthClientOptions } from "./client.js";
 export { AuthError, isAuthError } from "./errors.js";
 export { createCodeChallenge, createCodeVerifier } from "./pkce.js";

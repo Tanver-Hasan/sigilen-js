@@ -29,12 +29,14 @@ const auth = createAuthClient({
 await auth.startLogin({ appState: "/orders" });
 ```
 
-On the callback page:
+On every page load, finish the redirect only when this URL is the callback:
 
 ```ts
-const { appState, snapshot } = await auth.finishLogin(window.location.href);
-// snapshot.user is set only after the ID token is verified
+const result = await auth.handleRedirect(window.location.href);
+// null on an ordinary page. snapshot.user is set only after the ID token is verified.
 ```
+
+`finishLogin` is the same exchange when you already know this navigation is the callback.
 
 ## Call an API
 
@@ -65,7 +67,7 @@ export function useSession() {
 
 Tokens live in memory. A reload signs the person out unless you pass a `tokenCache`. `sessionTokenCache()` keeps the session for the browser tab. Any script on the page can read it. Do not use `localStorage`.
 
-Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice. Parallel callers share one refresh. If the server does not return a new refresh token, the local session is cleared.
+Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice. One tab, and other tabs through the Web Locks API, share one refresh. If the server does not return a new refresh token, the local session is cleared. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online.
 
 Confidential clients may pass `clientSecret`. It is sent only to the token and revocation endpoints. The constructor throws in a browser document.
 
@@ -81,6 +83,19 @@ Confidential clients may pass `clientSecret`. It is sent only to the token and r
 ## Not in this package
 
 DPoP proofs, PAR, JAR, CIBA, the device grant, and AuthZEN decisions. AuthZEN on VerifyX is a confidential policy decision point. A browser must not call it with a client secret. See [DESIGN.md](./DESIGN.md).
+
+## Sample
+
+[examples/spa](./examples/spa) is a Vite page that signs in to a tenant you name. The issuer looks like `https://acme.verifyx.tanver.xyz`. Register a public client for the authorization code grant, with redirect URI `http://localhost:5173/` and the scopes you request. Leave the API resource empty to call the tenant userinfo endpoint, or set it to an audience that tenant issues.
+
+```bash
+npm install
+npm run build
+npm install --prefix examples/spa
+npm run dev --prefix examples/spa
+```
+
+Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Tokens stay in the SDK. The page does not render them.
 
 ## Develop
 

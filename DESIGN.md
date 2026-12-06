@@ -2,21 +2,31 @@
 
 This package is the core client. A React adapter, when it exists, should call `subscribe`, `getSnapshot`, and `getServerSnapshot` and add nothing to the protocol.
 
+## Standards
+
+[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) (OAuth 2.0 Security Best Current Practice) and [RFC 10017](https://www.rfc-editor.org/rfc/rfc10017) (OAuth 2.0 for Browser-Based Applications) are the rules for this client. OpenID Connect Core covers the ID token.
+
+What this package follows:
+
+- Authorization code with S256 PKCE ([RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)). No implicit grant. No client secret in a document.
+- Exact redirect URI, `state`, and `nonce`. The callback `iss` is required when discovery sets `authorization_response_iss_parameter_supported` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)).
+- Resource indicators ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)) and `at+JWT` access tokens ([RFC 9068](https://www.rfc-editor.org/rfc/rfc9068)).
+- Memory is the token store. RFC 10017 treats memory as the safest place a JavaScript client can keep a token. `localStorage`, `sessionStorage`, and IndexedDB are all readable by any script on the page, so none of them stop XSS. `sessionTokenCache()` is an explicit opt-in for a tab, with that limit stated. There is no `localStorage` helper.
+- A service worker that holds tokens is not used. RFC 10017 says that pattern does not stop an attacker who can start a new code grant from the page.
+- Refresh happens when the application asks for a grant, and again when a visible tab wakes. There is no background timer.
+
 ## What other clients do
 
-| Client | What is worth keeping |
-| --- | --- |
-| [Auth0 SPA JS](https://github.com/auth0/auth0-spa-js) | One client object. Authorization code + PKCE. Cache key is audience + scope. In-memory tokens by default. A lock so two tabs do not rotate one refresh token. Transactions (`state`, `nonce`, `code_verifier`) in session storage. Refresh about 60 seconds before expiry. |
-| [oidc-client-ts](https://github.com/authts/oidc-client-ts) | A user manager, a storage interface, and events (`userLoaded`, `userUnloaded`). The protocol is not hidden inside a framework. |
-| [Clerk](https://clerk.com/docs/guides/how-clerk-works/overview) | The session outlives a single token. `getToken()` is how an app obtains a token. React reads the client through `useSyncExternalStore`, including a server snapshot so SSR does not invent a user. |
-| [WorkOS AuthKit](https://github.com/workos/authkit-nextjs) | `getAccessToken()` refreshes when the tab wakes. The browser client is thin. The durable session for a server render belongs in a cookie the page script cannot read. |
-
-Patterns that are not copied:
-
-- Auth0's silent iframe fallback. Browsers block it, and a failed iframe is a poor signal.
-- Auth0's `localstorage` cache as a recommended option. It survives XSS.
-- Clerk's proprietary session API. VerifyX is an OAuth 2.1 / OpenID Connect issuer. The client should speak the protocol.
-- A client-side role string that was never signed. Scope checks read the verified access token.
+| Client | Kept | Not copied |
+| --- | --- | --- |
+| [Auth0 SPA JS](https://github.com/auth0/auth0-spa-js) | One client. Code + PKCE. Memory by default. Web Locks so two tabs do not spend one refresh token. Transaction in session storage. About 60 seconds of leeway. | Silent iframe. Recommending `localStorage`. |
+| [oidc-client-ts](https://github.com/authts/oidc-client-ts) | A storage interface, and a user manager that is not tied to a framework. | Putting the user object, including tokens, in `localStorage` by default. |
+| [Okta Auth JS](https://github.com/okta/okta-auth-js) | PKCE by default. Renew when the token is read, not on a timer. | Their storage menu includes `localStorage` and cookies. Their security note still allows `localStorage` for UX. This client does not. |
+| [Microsoft Entra, MSAL.js](https://github.com/AzureAD/microsoft-authentication-library-for-js) | `handleRedirect` on every load, returning null when the URL is not a callback. Public clients, PKCE, no client secret. | Cache default of `sessionStorage`, and the `localStorage` option. Silent iframe renew. |
+| [Ping Identity](https://github.com/pingidentity/ping-oidc-client-sdk) | PKCE is the default. Session storage is one of the token stores. Their ForgeRock SDK documents the same `sessionStorage` / `localStorage` choice and treats local storage as the compatibility default. | `storageType: "local"` as the default. The worker store falls back to local storage. A web-worker token store is not used here: [RFC 10017](https://www.rfc-editor.org/rfc/rfc10017) does not treat it as protection against a new code grant. |
+| [Clerk](https://clerk.com/docs/guides/how-clerk-works/overview) | A session that outlives one access token. `getToken()` as the way to obtain a token. `useSyncExternalStore` plus a server snapshot. | A proprietary session API. VerifyX is an OAuth 2.1 / OpenID Connect issuer. |
+| [Descope](https://docs.descope.com/getting-started/frontend/spa) | Production refresh tokens in an `HttpOnly` `SameSite=Strict` cookie on a custom domain. The browser SDK is not the authorization authority. | Their response-body `localStorage` mode. That is not the production path. |
+| [WorkOS AuthKit](https://github.com/workos/authkit-nextjs) | Refresh when the tab becomes visible, focused, or online. A thin browser client. A sealed `HttpOnly` cookie when a server renders. | Sealed cookies in this package. That belongs in a second, server-side package. |
 
 ## What VerifyX requires
 
@@ -36,7 +46,11 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **The snapshot has no secrets.** `status`, `user`, and `error.code` are the only fields. Adapters can pass the three store functions to `useSyncExternalStore` without a provider inventing its own cache.
 
-**One refresh at a time.** A mutex covers code exchange and refresh. Two callers cannot spend the same public refresh token.
+**One refresh at a time, including across tabs.** An in-process queue and the Web Locks API cover code exchange and refresh. Two tabs cannot spend the same public refresh token. Where `navigator.locks` is missing, the in-process queue remains.
+
+**Finish the redirect on every load.** `handleRedirect` returns null when the URL is not an authorization response. A fragment that carries `access_token` or `id_token` is still passed to `finishLogin`, which rejects the implicit grant.
+
+**Renew when the tab wakes.** A visible, focused, or online tab refreshes a token that is inside the leeway, under the same lock. A hidden visibility change does nothing. There is no interval.
 
 **Bound tokens are refused.** Until this package can build a DPoP proof (including VerifyX's `use_dpop_nonce` retry), it will not send a DPoP or certificate-bound token as `Bearer`.
 

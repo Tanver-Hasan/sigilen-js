@@ -20,6 +20,22 @@ import {
 const NOW = 1_700_000_000_000;
 
 describe("createAuthClient", () => {
+  it("ignores an ordinary page load", async () => {
+    const client = createAuthClient({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      redirectUri: REDIRECT,
+      fetch: async () => {
+        throw new Error("no network");
+      },
+      navigate: () => {},
+      transactionStorage: memoryTransactionStorage(),
+      tokenCache: memoryTokenCache(),
+      refreshOnWake: false,
+    });
+    assert.equal(await client.handleRedirect("https://tracker.example/orders"), null);
+  });
+
   it("refuses a client secret in a browser", () => {
     assert.throws(() => assertClientSecretPlacement("secret", true), (error: unknown) => {
       return error instanceof AuthError && error.code === "client_secret_in_browser";

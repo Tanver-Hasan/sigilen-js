@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tenant sign-in | VerifyX sample</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <header>
+      <p class="mark">VerifyX</p>
+    </header>
+    <main>
+      <h1 id="content" tabindex="-1">Sign in to a tenant</h1>
+      <p>
+        This page is a public OAuth client. It sends you to your tenant’s hosted sign-in, then uses
+        <code>@verifyx/auth</code> to finish the code exchange. It never asks for a password or a client secret.
+      </p>
+
+      <form id="setup" method="post" action="/" aria-labelledby="content">
+        <div class="field">
+          <label for="issuer">Issuer</label>
+          <p id="issuer-hint">The tenant issuer, such as <span>https://acme.verifyx.tanver.xyz</span>.</p>
+          <input
+            id="issuer"
+            name="issuer"
+            type="url"
+            required
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="https://acme.verifyx.tanver.xyz"
+            aria-describedby="issuer-hint"
+          />
+        </div>
+        <div class="field">
+          <label for="client-id">Client ID</label>
+          <p id="client-hint">A public client registered for the authorization code grant.</p>
+          <input
+            id="client-id"
+            name="clientId"
+            type="text"
+            required
+            maxlength="256"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            aria-describedby="client-hint"
+          />
+        </div>
+        <div class="field">
+          <label for="redirect">Redirect URI</label>
+          <p id="redirect-hint">Register this exact URI on the client. The sample serves it at http://localhost:5173/.</p>
+          <input
+            id="redirect"
+            name="redirectUri"
+            type="url"
+            required
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            aria-describedby="redirect-hint"
+          />
+        </div>
+        <div class="field">
+          <label for="resource">API resource</label>
+          <p id="resource-hint">Optional. Leave empty to take an access token for the issuer and call userinfo.</p>
+          <input
+            id="resource"
+            name="resource"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="https://api.example.com"
+            aria-describedby="resource-hint"
+          />
+        </div>
+        <div class="field">
+          <label for="scope">Scope</label>
+          <input
+            id="scope"
+            name="scope"
+            type="text"
+            required
+            maxlength="512"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            value="openid profile email offline_access"
+          />
+        </div>
+        <fieldset aria-describedby="storage-hint">
+          <legend>Token storage</legend>
+          <p id="storage-hint">
+            Memory is cleared on reload. This tab keeps the refresh token in session storage until the tab closes.
+            Any script on this page can read that copy. This sample does not use local storage.
+          </p>
+          <div class="choice">
+            <input id="storage-memory" type="radio" name="storage" value="memory" checked />
+            <label for="storage-memory">Memory only</label>
+          </div>
+          <div class="choice">
+            <input id="storage-session" type="radio" name="storage" value="session" />
+            <label for="storage-session">This tab</label>
+          </div>
+        </fieldset>
+        <p id="form-error" role="alert" hidden></p>
+        <button id="sign-in" type="submit">Continue to VerifyX</button>
+      </form>
+
+      <section id="session" hidden aria-labelledby="session-heading">
+        <h2 id="session-heading">Session</h2>
+        <p id="session-status" role="status"></p>
+        <dl>
+          <dt>Subject</dt>
+          <dd id="user-sub"></dd>
+          <dt>Name</dt>
+          <dd id="user-name"></dd>
+          <dt>Email</dt>
+          <dd id="user-email"></dd>
+        </dl>
+        <h3>Scopes on the access token</h3>
+        <ul id="scopes"></ul>
+        <div class="actions">
+          <button id="profile" type="button">Read profile</button>
+          <button id="sign-out" type="button">Sign out</button>
+        </div>
+        <pre id="profile-body" hidden></pre>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

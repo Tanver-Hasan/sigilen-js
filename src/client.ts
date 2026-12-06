@@ -1,5 +1,7 @@
 import { errors, type JWTVerifyGetKey } from "jose";
 import { randomUrlToken } from "./base64url.js";
+import { isAuthorizationCallback } from "./callback.js";
+import { browserRefreshLock, runLocked, type LockChain } from "./lock.js";
 import { assertApplicationUrl, discoveryUrl, normalizeIssuer, parseMetadata, type AuthorizationServerMetadata } from "./discovery.js";
 import { AuthError, assertClientSecretPlacement, isBrowserDocument } from "./errors.js";
 import { createCodeChallenge, createCodeVerifier } from "./pkce.js";
@@ -51,10 +53,20 @@ export interface AuthClientOptions {
   readonly leewaySeconds?: number;
   /** Clock skew allowed while verifying JWTs. Default 30. */
   readonly clockSkewSeconds?: number;
+  /**
+   * When the tab becomes visible, focused, or online, refresh a token that is
+   * inside the leeway. Default true in a browser. There is no background timer.
+   */
+  readonly refreshOnWake?: boolean;
 }
 
 export interface AuthClient {
   startLogin(options?: LoginOptions): Promise<void>;
+  /**
+   * Finish a redirect if this URL is an authorization response. Returns null on
+   * an ordinary page load. Call it on every load, then render.
+   */
+  handleRedirect(callbackUrl?: string): Promise<LoginResult | null>;
   finishLogin(callbackUrl?: string): Promise<LoginResult>;
   getGrant(request?: GrantRequest): Promise<Grant>;
   /** False unless a verified, unexpired access token contains this exact scope. Never calls the network. */
@@ -117,12 +129,16 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const listeners = new Set<() => void>();
   let metadataPromise: Promise<AuthorizationServerMetadata> | null = null;
   let jwksCache: { readonly keys: JWTVerifyGetKey; readonly at: number } | null = null;
-  let chain: Promise<unknown> = Promise.resolve();
+  const chain: LockChain = { current: Promise.resolve() };
+  const refreshLock = browserRefreshLock();
+  const lockName = `verifyx:${encodeURIComponent(options.clientId)}`;
 
   const ready = restore();
+  if (options.refreshOnWake !== false) attachWakeRefresh();
 
   return {
     startLogin,
+    handleRedirect,
     finishLogin,
     getGrant,
     hasScope,
@@ -188,6 +204,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (login.prompt !== undefined) url.searchParams.set("prompt", login.prompt);
     if (login.maxAge !== undefined) url.searchParams.set("max_age", String(login.maxAge));
     navigate(url.href);
+  }
+
+  async function handleRedirect(callbackUrl?: string): Promise<LoginResult | null> {
+    const url = callbackUrl ?? currentBrowserUrl();
+    if (url === null || !isAuthorizationCallback(url)) return null;
+    return finishLogin(url);
   }
 
   async function finishLogin(callbackUrl?: string): Promise<LoginResult> {
@@ -632,12 +654,25 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
-    const run = chain.then(task, task);
-    chain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return runLocked(chain, refreshLock, lockName, task);
+  }
+
+  function attachWakeRefresh(): void {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const wake = (event: Event) => {
+      if (event.type === "visibilitychange" && document.visibilityState !== "visible") return;
+      if (session.grant === null && session.refreshToken === undefined) return;
+      void exclusive(async () => {
+        try {
+          await ensureGrant(session.resource);
+        } catch {
+          // The next getGrant reports a refresh that failed.
+        }
+      });
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
   }
 }
 
@@ -658,6 +693,11 @@ function defaultNavigate(url: string): void {
 function defaultTransactionStorage(): TransactionStorage {
   if (typeof globalThis.sessionStorage !== "undefined") return sessionTransactionStorage();
   return memoryTransactionStorage();
+}
+
+function currentBrowserUrl(): string | null {
+  if (typeof globalThis.window === "undefined") return null;
+  return globalThis.window.location.href;
 }
 
 function currentLocation(): string {
