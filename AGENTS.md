@@ -10,6 +10,7 @@ Instructions for any coding agent (Cursor, Claude Code, Codex, Copilot) working 
 | Built on it | Framework adapters, each in its own repository. They add no protocol logic (CONTRACT §2.9). |
 | Source | `src/`. Tests: `test/*.test.ts` (`node:test`, fake issuer in `test/issuer.ts`). |
 | Samples | `examples/spa` (Vite, vanilla TypeScript) |
+| Design | [DESIGN.md](./DESIGN.md): the decisions behind this SDK and what other SDKs do. Read it before changing behavior, and update it when a decision changes. |
 | Verify | `npm test` · `npm run typecheck` · `npm run build` |
 | Runtime dependencies | `jose` only |
 | Open work | Epic #1. Each issue lists files, the failing test to write first, acceptance criteria, and what blocks it. |
