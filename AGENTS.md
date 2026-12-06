@@ -65,11 +65,13 @@ Every SDK ships at least one runnable sample in its own repository. A sample:
 - Publishing to npm, Maven or SPM, tagging a release, or changing repository settings or secrets.
 - Committing to `main` directly, force-pushing a shared branch, or merging your own PR.
 
-## This repository is public
+## Write as if this repository were public
+
+The SDKs are private for now and will be open-sourced. Everything committed, and every issue and PR, must be safe to publish:
 
 - Don't paste private VerifyX server code, internal file paths, tenant names, real client ids, tokens, or customer data into code, tests, issues or PRs.
 - Use the fake issuer in tests (`https://acme.verifyx.example`).
-- Report a vulnerability privately (GitHub private vulnerability reporting; SECURITY.md arrives with #8), not in an issue.
+- While the repository is private, track security issues as ordinary issues with the `security` label. Before it goes public, review those issues, and from then on report vulnerabilities privately (SECURITY.md arrives with #8).
 
 ## Platform: browser core (this repository)
 
