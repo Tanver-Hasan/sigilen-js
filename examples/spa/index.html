@@ -29,6 +29,7 @@
     </header>
     <main class="frame">
       <p id="form-error" class="alert" role="alert" tabindex="-1" hidden></p>
+      <p class="kicker">Home goods</p>
       <h1 id="content" tabindex="-1">The winter edit</h1>
 
       <section id="shop">
@@ -36,25 +37,58 @@
         <div class="catalog">
           <div class="catalog-grid">
           <article class="product">
-            <div class="swatch swatch-clay" aria-hidden="true"></div>
+            <div class="stage piece-clay" aria-hidden="true">
+              <svg class="piece" viewBox="0 0 160 180">
+                <ellipse class="ground" cx="78" cy="164" rx="42" ry="7" />
+                <path fill="currentColor" d="M48 64c-14 8-22 26-18 46 4 18 16 30 36 30h8c20 0 32-12 36-30 4-20-4-38-18-46-8 10-16 14-22 14s-14-4-22-14z" />
+                <path fill="currentColor" d="M60 40h28c5 0 8 4 8 9v18H52V49c0-5 3-9 8-9z" />
+                <ellipse cx="74" cy="40" rx="20" ry="7" fill="currentColor" />
+                <path fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" d="M112 74c16 2 24 16 20 32-4 14-16 22-30 18" />
+                <g class="speck">
+                  <circle cx="66" cy="104" r="2" />
+                  <circle cx="86" cy="118" r="1.6" />
+                  <circle cx="72" cy="130" r="2.1" />
+                </g>
+              </svg>
+            </div>
             <h2>Stoneware jug</h2>
             <p>Holds a litre. Speckled clay, one handle.</p>
-            <p class="price">$48</p>
-            <button type="button" data-sku="jug" data-name="Stoneware jug" data-price="$48">Add to bag<span class="visually-hidden">, stoneware jug</span></button>
+            <div class="buy">
+              <p class="price">$48</p>
+              <button class="add" type="button" data-sku="jug" data-name="Stoneware jug" data-price="$48">Add to bag<span class="visually-hidden">, stoneware jug</span></button>
+            </div>
           </article>
           <article class="product">
-            <div class="swatch swatch-sage" aria-hidden="true"></div>
+            <div class="stage piece-sage" aria-hidden="true">
+              <svg class="piece" viewBox="0 0 160 180">
+                <ellipse class="ground" cx="80" cy="158" rx="48" ry="7" />
+                <path fill="currentColor" d="M32 62h98l10 48-108 14z" />
+                <path class="cloth" d="M26 108h112l-10 40H38z" />
+                <path class="seam" d="M46 126h74" />
+              </svg>
+            </div>
             <h2>Linen throw</h2>
             <p>Washed flax in oat, for the end of the bed.</p>
-            <p class="price">$96</p>
-            <button type="button" data-sku="throw" data-name="Linen throw" data-price="$96">Add to bag<span class="visually-hidden">, linen throw</span></button>
+            <div class="buy">
+              <p class="price">$96</p>
+              <button class="add" type="button" data-sku="throw" data-name="Linen throw" data-price="$96">Add to bag<span class="visually-hidden">, linen throw</span></button>
+            </div>
           </article>
           <article class="product">
-            <div class="swatch swatch-sand" aria-hidden="true"></div>
+            <div class="stage piece-sand" aria-hidden="true">
+              <svg class="piece" viewBox="0 0 160 180">
+                <ellipse class="ground" cx="80" cy="148" rx="52" ry="7" />
+                <ellipse cx="80" cy="104" rx="60" ry="28" fill="currentColor" />
+                <ellipse class="well" cx="80" cy="98" rx="46" ry="16" />
+                <ellipse class="grain" cx="80" cy="98" rx="28" ry="7" />
+              </svg>
+            </div>
             <h2>Oak tray</h2>
             <p>Small, for keys in the hall.</p>
-            <p class="price">$64</p>
-            <button type="button" data-sku="tray" data-name="Oak tray" data-price="$64">Add to bag<span class="visually-hidden">, oak tray</span></button>
+            <div class="buy">
+              <p class="price">$64</p>
+              <button class="add" type="button" data-sku="tray" data-name="Oak tray" data-price="$64">Add to bag<span class="visually-hidden">, oak tray</span></button>
+            </div>
           </article>
           </div>
         </div>
@@ -93,6 +127,7 @@
           </div>
           <h2>Profile</h2>
           <dl id="profile-fields" class="facts"></dl>
+          <div class="session">
           <h2>ID token claims</h2>
           <dl id="id-claims" class="facts"></dl>
           <div class="token-block">
@@ -128,6 +163,7 @@
             </div>
           </div>
           <p class="hint">Shown so you can inspect this sign-in. Do not paste a token into another site.</p>
+          </div>
           <p id="account-note" class="note" role="status"></p>
         </div>
       </section>
