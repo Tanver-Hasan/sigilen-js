@@ -109,7 +109,9 @@ npm install --prefix examples/spa
 npm run dev --prefix examples/spa
 ```
 
-Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Account shows the profile, the claims, and the tokens for that sign-in. The session snapshot still does not contain a token.
+`client.account` calls `{issuer}/me/v1`. The access token audience is `{issuer}/me/`, and each method sends its own `account:*` scope. Request that resource, and the scopes you call, at sign-in. A `401` whose `WWW-Authenticate` error is `insufficient_user_authentication` opens one step-up window and retries the call once. The redirect page posts `{ type: "authorization_response", url }` to `window.opener` and does not redeem the code itself. `hostedUrl` opens a hosted account page (`home`, `profile`, `security`, `passkey`, `password`, `email`, `phone`, `sessions`, `apps`, or `delete`) with `client_id` and the registered `redirect_uri`. `passkeyEndpoints()` reads `GET /.well-known/passkey-endpoints` and keeps `enroll` and `manage` only when they are account pages on that issuer. A profile attribute includes its validation rules. A passkey includes its device, transports, attestation, and usage. A refusal can carry `hostedUrl` and `fields`. `result` on the way back is a hint. Read the profile again. `changePassword` and `deleteAccount` drop the local session because the server has revoked it.
+
+Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Account shows the profile, the claims, and the tokens for that sign-in, and it can save a given name, start an authenticator, and open the hosted profile and passkey pages. The session snapshot still does not contain a token.
 
 ## Develop
 

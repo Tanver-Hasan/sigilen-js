@@ -16,6 +16,7 @@ import {
   type TokenCache,
   type TransactionStorage,
 } from "./storage.js";
+import { createAccount, myAccountAudience, type AccountApi, type AccountScope, type StepUpChallenge } from "./account.js";
 import type { Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, StepUpOptions, TokenSet, User } from "./types.js";
 import {
   accessTokenExpired,
@@ -126,6 +127,8 @@ export interface AuthClient {
    * retries the API once.
    */
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  /** My Account API at `{issuer}/me/`. Writes step up once, then retry once. */
+  readonly account: AccountApi;
   logout(options?: LogoutOptions): Promise<void>;
   /** Drop listeners and the logout channel. Later calls throw `client_destroyed`. */
   destroy(): void;
@@ -244,6 +247,20 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const ready = restore();
   if (options.refreshOnWake !== false) attachWakeRefresh();
 
+  async function accountStepUp(challenge: StepUpChallenge, scope: AccountScope): Promise<void> {
+    const audience = myAccountAudience(issuer);
+    const resource = configuredResources.includes(audience) ? configuredResources : [audience, ...configuredResources];
+    const parts = new Set(defaultScope.split(/\s+/).filter((part) => part.length > 0));
+    parts.add(scope);
+    await startLoginPopup({
+      prompt: "login",
+      resource: resource.length === 1 ? resource[0] : resource,
+      scope: [...parts].join(" "),
+      ...(challenge.acrValues !== undefined ? { acrValues: challenge.acrValues } : {}),
+      ...(challenge.maxAge !== undefined ? { maxAge: challenge.maxAge } : {}),
+    });
+  }
+
   return {
     startLogin: (login) => begin(login ?? {}, navigate),
     stepUp: (step) =>
@@ -271,6 +288,18 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     hasScope,
     fetchUser,
     fetch: fetchApi,
+    account: createAccount({
+      issuer,
+      clientId: options.clientId,
+      redirectUri: options.redirectUri,
+      getGrant,
+      navigate,
+      sessionEnded: () => {
+        forgetSession(null);
+      },
+      stepUp: (challenge, scope) => accountStepUp(challenge, scope),
+      fetch: fetchImpl,
+    }),
     logout,
     destroy,
     getSnapshot: () => {

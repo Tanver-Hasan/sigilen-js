@@ -1,6 +1,6 @@
 # Tenant sample
 
-Marlow is a small shop. The catalog is public. Sign-in, through `@verifyx/auth`, opens the bag, orders, and account. Account shows the profile, the ID token and access token claims, and the tokens for this sign-in. If an API resource is set, Orders loads a JSON list from that origin.
+Marlow is a small shop. The catalog is public. Sign-in, through `@verifyx/auth`, opens the bag, orders, and account. Account shows the profile, the ID token and access token claims, and the tokens for this sign-in. Sign-in requests the profile and authenticator scopes. It sends a resource only when the API resource field is filled. **Save name** and **Set up authenticator** call `{issuer}/me/`. That call works after the public client is granted the `my-account` resource and those scopes. **Edit profile** and **Manage passkey** leave this page for the hosted account on the issuer, with the saved client id and redirect URI. Password, email, and phone are changed there. When the issuer sends the browser back, `result` is removed from the address and the shop reads the profile again. That query value is a hint, not proof the change succeeded. If an API resource is set, Orders loads a JSON list from that origin.
 
 ## Register the client
 
