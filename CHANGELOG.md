@@ -16,3 +16,4 @@
 - With no `tokenCache`, the refresh token is held in a Web Worker and is not returned by `getTokens()`.
 - A dead refresh sets `error.code` on the anonymous snapshot. `stepUp()` repeats sign-in with `prompt=login`.
 - `destroy` drops listeners. `safeReturnTo` keeps `appState` on the redirect origin.
+- The sample shop shows the three pieces as still-lifes, with the price beside Add to bag.
