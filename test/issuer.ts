@@ -30,11 +30,13 @@ export async function signAccessToken(
     readonly clientId?: string;
     readonly confirmation?: Record<string, string>;
     readonly kid?: string;
+    readonly extra?: Record<string, unknown>;
   },
 ): Promise<string> {
   const claims: Record<string, unknown> = {
     client_id: input.clientId ?? CLIENT_ID,
     scope: input.scope ?? "openid profile email orders.read",
+    ...input.extra,
   };
   if (input.confirmation !== undefined) claims["cnf"] = input.confirmation;
   return new SignJWT(claims)

@@ -138,12 +138,15 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-06 | PAR required → PAR flow (or `par_required` before navigating) | all | |
 | C-07 | Absolute, `//` or `javascript:` return path refused | all | |
 | C-08 | Native sign-in uses the system browser, never a WebView | native | |
+| C-09 | Authorize request sends `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims`, including through PAR. A caller-supplied `response_type` does not replace `code` | all | |
 | C-10 | ID token `iss`, `aud`, `exp` and `nonce` checked; an algorithm outside the allow-list refused | all | |
 | C-11 | Multi-`aud` ID token without `azp`, or with a wrong `azp`, refused | all | |
 | C-12 | `max_age` sent → `auth_time` required and recent enough | all | |
 | C-13 | `at_hash` checked; ML-DSA-65 unsupported → `unsupported_alg` | all | |
 | C-14 | Unknown `kid` → one JWKS re-fetch, used for both tokens, with a cooldown | signature-verifying | |
 | C-15 | Refresh ID token for another `sub` or `auth_time` → `invalid_token`, user unchanged | all | |
+| C-16 | `organization` is not sent on refresh. `org_id`, `org_name`, and `org_roles` are on the token claim maps and the typed organization read, and absent from `fetchUser()` | all | |
+| C-17 | An authorize error description of `organization_required` is surfaced on the error | all | |
 | C-20 | Missing `token_type` refused; non-Bearer refused unless DPoP is on | all | |
 | C-21 | Opaque access token works; expiry from `expires_in`; client clock 10 min off causes no loop or failure | all | |
 | C-30 | Parallel token requests in one process → one refresh | all | |

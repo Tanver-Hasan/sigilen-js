@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sign-in can send `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims`. `organization` stays off the refresh request. `getTokens().organization` reads `org_id`, `org_name`, and `org_roles`.
 - The package is a browser client. `clientSecret` is rejected.
 - Access tokens are opaque. Expiry uses `expires_in`, and scope uses the token response.
 - Refresh clears the session only for `invalid_grant`, `invalid_client`, `unauthorized_client`, or a response that does not rotate the refresh token.
