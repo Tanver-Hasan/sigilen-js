@@ -1,7 +1,10 @@
 import {
+  accountReturnHint,
   AuthError,
   createAuthClient,
+  isAuthorizationCallback,
   sessionTokenCache,
+  withoutAccountResult,
   type AuthClient,
   type SessionSnapshot,
   type TokenSet,
@@ -10,6 +13,8 @@ import {
 } from "@verifyx/auth";
 
 const CONFIG_KEY = "verifyx.example.config";
+const ACCOUNT_RETURN_KEY = "verifyx.example.account-return";
+const ACCOUNT_SCOPE = ["account:profile:read", "account:profile:write", "account:authenticators:read", "account:authenticators:manage"] as const;
 const BAG_KEY = "marlow.bag";
 const PLACED_KEY = "marlow.orders";
 
@@ -65,13 +70,25 @@ else applyEnvDefaults();
 
 let client: AuthClient | null = null;
 
+form.addEventListener(
+  "invalid",
+  (event) => {
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement)) return;
+    connection.open = true;
+    if (field !== form.querySelector(":invalid")) return;
+    field.scrollIntoView({ block: "center" });
+  },
+  true,
+);
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   clearFieldErrors();
   if (!form.reportValidity()) {
     const invalid = form.querySelector<HTMLInputElement>(":invalid");
-    const details = invalid?.closest("details");
-    if (details instanceof HTMLDetailsElement) details.open = true;
+    connection.open = true;
+    invalid?.scrollIntoView({ block: "center" });
     invalid?.focus();
     return;
   }
@@ -113,6 +130,58 @@ document.querySelector("#sign-out")?.addEventListener("click", () => {
   void client?.logout({ returnTo: fields.redirect.value });
 });
 
+document.querySelector("#profile-edit")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!(form instanceof HTMLFormElement) || !form.reportValidity() || client === null) return;
+  const givenName = requiredInput("given-name").value.trim();
+  const auth = client;
+  void auth.account
+    .patchProfile({ given_name: givenName })
+    .then((profile) => {
+      const saved = profile.attributes.find((attribute) => attribute.name === "given_name");
+      text("#account-note", saved === undefined ? "The profile was saved." : `Given name is now ${String(saved.value)}.`);
+    })
+    .catch((error: unknown) => {
+      text("#account-note", message(error));
+    });
+});
+
+document.querySelector("#totp-start")?.addEventListener("click", () => {
+  if (client === null) return;
+  const auth = client;
+  void auth.account
+    .startTotp()
+    .then((enrollment) => {
+      totpChallenge = enrollment.challengeId;
+      const secret = requiredElement<HTMLElement>("#totp-secret");
+      secret.hidden = false;
+      secret.textContent = `Secret ${enrollment.secret}. Add ${enrollment.otpauthUri} in your authenticator, then enter the code.`;
+      requiredElement<HTMLElement>("#totp-confirm").hidden = false;
+    })
+    .catch((error: unknown) => {
+      text("#account-note", message(error));
+    });
+});
+
+document.querySelector("#totp-confirm")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!(form instanceof HTMLFormElement) || !form.reportValidity() || client === null || totpChallenge.length === 0) return;
+  const auth = client;
+  void auth.account
+    .verifyTotp({ challengeId: totpChallenge, code: requiredInput("totp-code").value.trim() })
+    .then(() => {
+      requiredElement<HTMLElement>("#totp-secret").textContent = "";
+      requiredElement<HTMLElement>("#totp-secret").hidden = true;
+      requiredElement<HTMLElement>("#totp-confirm").hidden = true;
+      text("#account-note", "Authenticator added.");
+    })
+    .catch((error: unknown) => {
+      text("#account-note", message(error));
+    });
+});
+
 const initial = saved ?? null;
 if (initial !== null) {
   client = openClient(initial);
@@ -136,11 +205,13 @@ async function start(config: AppConfig): Promise<void> {
 }
 
 function openClient(config: AppConfig): AuthClient {
+  const scope = new Set(config.scope.split(/\s+/).filter((part) => part.length > 0));
+  for (const item of ACCOUNT_SCOPE) scope.add(item);
   return createAuthClient({
     issuer: config.issuer,
     clientId: config.clientId,
     redirectUri: config.redirectUri,
-    scope: config.scope,
+    scope: [...scope].join(" "),
     ...(config.resource.length > 0 ? { resource: config.resource } : {}),
     ...(config.storage === "session" ? { tokenCache: sessionTokenCache() } : {}),
     fetch: tenantFetch(config.issuer),
@@ -148,15 +219,43 @@ function openClient(config: AppConfig): AuthClient {
 }
 
 async function boot(auth: AuthClient): Promise<void> {
+  if (relayPopupCallback()) return;
+  if (accountReturnHint(location.href) !== null) {
+    sessionStorage.setItem(ACCOUNT_RETURN_KEY, "1");
+    history.replaceState(history.state, "", withoutAccountResult(location.href));
+  }
   try {
     await auth.whenReady();
     const result = await auth.handleRedirect(location.href);
     paintSession(auth);
-    if (result === null && auth.getSnapshot().status !== "authenticated") await auth.checkSession();
+    if (result === null && auth.getSnapshot().status !== "authenticated") {
+      await auth.checkSession();
+      return;
+    }
   } catch (error) {
     showFormError(error);
     paintSession(auth);
   }
+  showReturnedAccount(auth);
+}
+
+function relayPopupCallback(): boolean {
+  if (window.name !== "verifyx-login" || window.opener === null || !isAuthorizationCallback(location.href)) return false;
+  window.opener.postMessage({ type: "authorization_response", url: location.href }, location.origin);
+  window.close();
+  return true;
+}
+
+function showReturnedAccount(auth: AuthClient): void {
+  if (sessionStorage.getItem(ACCOUNT_RETURN_KEY) !== "1") return;
+  if (auth.getSnapshot().status !== "authenticated") {
+    sessionStorage.removeItem(ACCOUNT_RETURN_KEY);
+    return;
+  }
+  sessionStorage.removeItem(ACCOUNT_RETURN_KEY);
+  accountReturnNote = "You came back from the hosted profile. This page reads your profile again.";
+  if (location.hash !== "#account") location.hash = "#account";
+  else showView("account", false);
 }
 
 function paintSession(auth: AuthClient): void {
@@ -259,9 +358,13 @@ async function loadRemoteOrders(auth: AuthClient): Promise<Line[] | null> {
 }
 
 let accountGeneration = 0;
+let accountReturnNote = "";
+let totpChallenge = "";
 
 function renderAccount(snapshot: SessionSnapshot): void {
   const generation = ++accountGeneration;
+  const note = accountReturnNote;
+  accountReturnNote = "";
   const guest = requiredElement<HTMLElement>("#account-guest");
   const member = requiredElement<HTMLElement>("#account-member");
   if (snapshot.status !== "authenticated" || client === null) {
@@ -273,8 +376,29 @@ function renderAccount(snapshot: SessionSnapshot): void {
   const user = snapshot.user;
   paintIdentity(user?.name ?? user?.email ?? "Member", user?.email ?? "", user?.picture);
   paintProfile(user);
-  text("#account-note", "");
+  paintHostedProfile();
+  text("#account-note", note);
   void loadAccount(snapshot, generation);
+}
+
+function paintHostedProfile(): void {
+  const profileLink = requiredElement<HTMLAnchorElement>("#edit-profile");
+  const passkeyLink = requiredElement<HTMLAnchorElement>("#manage-passkey");
+  const hint = requiredElement<HTMLElement>("#edit-profile-hint");
+  if (client === null) return;
+  try {
+    profileLink.href = client.account.hostedUrl("profile");
+    passkeyLink.href = client.account.hostedUrl("passkey");
+    profileLink.hidden = false;
+    passkeyLink.hidden = false;
+    hint.hidden = false;
+  } catch {
+    profileLink.hidden = true;
+    passkeyLink.hidden = true;
+    hint.hidden = true;
+    profileLink.removeAttribute("href");
+    passkeyLink.removeAttribute("href");
+  }
 }
 
 async function loadAccount(snapshot: SessionSnapshot, generation: number): Promise<void> {
@@ -680,7 +804,8 @@ function showFormError(error: unknown): void {
 }
 
 function message(error: unknown): string {
-  if (error instanceof AuthError) return `${error.code}: ${error.message}`;
+  if (error instanceof AuthError) return error.description !== undefined ? `${error.code}: ${error.description}` : `${error.code}: ${error.message}`;
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
   return "Sign-in could not be completed.";
 }
 

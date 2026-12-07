@@ -123,6 +123,7 @@ Same capabilities and the same meaning on every platform, in that platform's nam
 | Sign-out | `logout({ returnTo })` | `logout(activity, returnTo)` | `logout(returnTo:) async` |
 | Session state | `subscribe` / `getSnapshot` (no tokens) | `StateFlow<SessionSnapshot>` | `AsyncStream<SessionSnapshot>` / `@Observable` |
 | Dispose | `destroy()` | `close()` | `invalidate()` |
+| My Account | `account` on `{issuer}/me/` | same methods | same methods |
 
 ## 12. Conformance scenarios
 
@@ -168,6 +169,14 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-62 | Tokens and keys stored per section 7 (native: excluded from backup) | all | |
 | C-70 | DPoP proof `htm`, `htu`, `ath`; one nonce retry; key not exportable; same key on refresh | all | |
 | C-71 | Adapter: server render shows `loading`, no tokens in context or state | framework adapters | |
+| C-80 | My Account calls use audience `{issuer}/me/` and that method's `account:*` scope | all | |
+| C-81 | `insufficient_user_authentication` steps up once and retries once. A second challenge is not retried | all | |
+| C-82 | A hosted account URL sends `client_id` and `redirect_uri` together. `result` is a hint, not proof | browser | |
+| C-83 | A consent or identity id is one encoded path segment, including a URL client id | all | |
+| C-84 | A successful password change or account deletion drops the local session | all | |
+| C-85 | `GET /.well-known/passkey-endpoints` returns `enroll` and `manage` on the issuer. Any other origin is refused | all | |
+| C-86 | A passkey method keeps its device, transport, attestation, and usage fields. An export keeps `updated_at`. Verify sends `attestationResponse` and an optional name | all | |
+| C-87 | `hosted_url` is kept only when it is an account page on this issuer. Profile `errors` stay on the refusal | all | |
 
 ## 13. VerifyX behavior to code against
 

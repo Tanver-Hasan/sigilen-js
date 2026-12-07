@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `client.account` calls `/me/v1` on `{issuer}/me/`. A step-up is one popup and one retry. Hosted links cover the account home, profile, security, passkey, password, email, phone, sessions, apps, and deletion pages. `passkeyEndpoints()` reads enroll and manage URLs from the issuer. A passkey method and a profile attribute keep the server's fields. `hosted_url` is kept only for an account page on that issuer.
+- The sample account page opens the issuer's hosted profile at `/account/profile` and, on return, drops `result` and reads the profile again.
 - Sign-in can send `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims`. `organization` stays off the refresh request. `getTokens().organization` reads `org_id`, `org_name`, and `org_roles`.
 - The package is a browser client. `clientSecret` is rejected.
 - Access tokens are opaque. Expiry uses `expires_in`, and scope uses the token response.

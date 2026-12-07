@@ -79,6 +79,8 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 `ui_locales`, `acr_values`, `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims` are typed fields. `organization` is sent only on authorize. A refresh does not repeat it. `org_id`, `org_name`, and `org_roles` are read from the token claims, not from UserInfo. A free-form extra-parameter bag is not, because that is how `response_type` gets overwritten. DPoP, PAR, JARM, RAR, and a per-audience token cache are in this package.
 
+`account` is the My Account API. Its audience is `{issuer}/me/`. Email and phone are not fields on the profile patch. They use the verified change calls. A step-up uses the popup sign-in so the same call can be retried once. A second `insufficient_user_authentication` stops. Web apps add a passkey on the hosted page. The passkey API remains for a native client that is allowed to call it. `passkeyEndpoints()` reads the W3C enroll and manage URLs. Hosted links cover the account home, profile, security, passkey, password, email, phone, sessions, apps, and deletion pages. A passkey method and a profile attribute keep the fields the server schema returns. `hosted_url` is attached to the error only when that page is on this issuer.
+
 ## Not this package
 
 - JAR. A browser must not hold the client private key. That belongs in `@verifyx/server`.
