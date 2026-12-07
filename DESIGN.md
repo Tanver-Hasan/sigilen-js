@@ -77,7 +77,7 @@ These come from the authorization server, not from a generic OAuth sketch:
 | Authorization response `iss` only when advertised | [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) says a client that receives `iss` must check it. | `iss` is checked whenever it is present, and required when discovery advertises it. |
 | State can be redeemed twice | oidc-client-ts consumes the stored request when the callback is read. | The matching transaction is deleted before the code is sent. A second callback with the same `state` fails locally. |
 
-`ui_locales` and `acr_values` are sent. A free-form extra-parameter bag is not, because that is how `response_type` gets overwritten. DPoP, PAR, JARM, RAR, and a per-audience token cache are in this package.
+`ui_locales`, `acr_values`, `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims` are typed fields. `organization` is sent only on authorize. A refresh does not repeat it. `org_id`, `org_name`, and `org_roles` are read from the token claims, not from UserInfo. A free-form extra-parameter bag is not, because that is how `response_type` gets overwritten. DPoP, PAR, JARM, RAR, and a per-audience token cache are in this package.
 
 ## Not this package
 

@@ -3,7 +3,7 @@ import { randomUrlToken } from "./base64url.js";
 import { isAuthorizationCallback, withoutAuthorizationResponse } from "./callback.js";
 import { browserRefreshLock, runLocked, type LockChain, type RefreshLock } from "./lock.js";
 import { assertApplicationUrl, discoveryUrl, normalizeIssuer, parseMetadata, type AuthorizationServerMetadata } from "./discovery.js";
-import { AuthError } from "./errors.js";
+import { AuthError, cleanDescription } from "./errors.js";
 import { createCodeChallenge, createCodeVerifier } from "./pkce.js";
 import { createDpopProof, deleteDpopKey, loadOrCreateDpopKey, publicKeyThumbprint } from "./dpop.js";
 import { createRefreshVault, type RefreshVault } from "./refresh-vault.js";
@@ -23,6 +23,7 @@ import {
   algorithmsFor,
   claimsOf,
   expiresAtFromToken,
+  organizationFromClaims,
   isJwks,
   localKeys,
   userInfoFromBody,
@@ -184,6 +185,7 @@ interface CallbackFields {
   readonly code?: string;
   readonly state?: string;
   readonly error?: string;
+  readonly description?: string;
   readonly iss?: string;
 }
 
@@ -253,6 +255,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
           ...(step?.maxAge !== undefined ? { maxAge: step.maxAge } : {}),
           ...(step?.appState !== undefined ? { appState: step.appState } : {}),
           ...(step?.resource !== undefined ? { resource: step.resource } : {}),
+          ...(step?.organization !== undefined ? { organization: step.organization } : {}),
+          ...(step?.connection !== undefined ? { connection: step.connection } : {}),
+          ...(step?.database !== undefined ? { database: step.database } : {}),
+          ...(step?.claims !== undefined ? { claims: step.claims } : {}),
         },
         navigate,
       ),
@@ -343,6 +349,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       throw new AuthError("invalid_request", "maxAge must be a non-negative integer.");
     }
     const details = login.authorizationDetails === undefined ? undefined : encodeAuthorizationDetails(login.authorizationDetails);
+    const organization = login.organization === undefined ? undefined : assertReference(login.organization, "organization");
+    const connection = login.connection === undefined ? undefined : assertReference(login.connection, "connection");
+    const database = login.database === undefined ? undefined : assertDatabase(login.database);
+    const display = login.display === undefined ? undefined : assertDisplay(login.display);
+    const idTokenHint = login.idTokenHint === undefined ? undefined : assertIdTokenHint(login.idTokenHint);
+    const claims = login.claims === undefined ? undefined : assertClaims(login.claims);
     const codeVerifier = createCodeVerifier();
     const transaction: Transaction = {
       state: randomUrlToken(),
@@ -374,6 +386,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (login.acrValues !== undefined) params.set("acr_values", assertAcrValues(login.acrValues));
     if (login.responseMode !== undefined) params.set("response_mode", login.responseMode);
     if (details !== undefined) params.set("authorization_details", details);
+    if (organization !== undefined) params.set("organization", organization);
+    if (connection !== undefined) params.set("connection", connection);
+    if (database !== undefined) params.set("database", database);
+    if (display !== undefined) params.set("display", display);
+    if (idTokenHint !== undefined) params.set("id_token_hint", idTokenHint);
+    if (claims !== undefined) params.set("claims", claims);
     if (await useDpop(metadata)) params.set("dpop_jkt", await publicKeyThumbprint(await dpopKey()));
     const usePar = metadata.pushedAuthorizationRequestEndpoint !== undefined && (metadata.requirePushedAuthorizationRequests || options.par === true);
     if (metadata.requirePushedAuthorizationRequests && metadata.pushedAuthorizationRequestEndpoint === undefined) {
@@ -434,8 +452,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         return { snapshot, silent: true };
       }
       if (callback.state !== undefined) await deleteTransaction(callback.state);
-      publish(code);
-      throw new AuthError(code, "Sign-in was not completed.");
+      const description = cleanDescription(callback.description);
+      publish(code, description);
+      throw new AuthError(code, "Sign-in was not completed.", description !== undefined ? { description } : {});
     }
     if (callback.code === undefined || callback.state === undefined) {
       throw new AuthError("invalid_request", "The sign-in redirect did not include a code and state.");
@@ -508,12 +527,16 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       const held = session.tokens.get(audience);
       if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
       const idToken = session.idToken;
+      const accessClaims = claimsOf(held.token);
+      const idClaims = idToken === undefined ? {} : claimsOf(idToken);
+      const organization = organizationFromClaims(idClaims) ?? organizationFromClaims(accessClaims);
       return {
         accessToken: held.token,
-        accessClaims: claimsOf(held.token),
-        idClaims: idToken === undefined ? {} : claimsOf(idToken),
+        accessClaims,
+        idClaims,
         ...(idToken !== undefined ? { idToken } : {}),
         ...(session.refreshToken !== undefined ? { refreshToken: session.refreshToken } : {}),
+        ...(organization !== undefined ? { organization } : {}),
       };
     });
   }
@@ -1111,8 +1134,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (nonce !== null && nonce.length > 0 && nonce.length <= 256) nonces.set(new URL(url).origin, nonce);
   }
 
-  function publish(code: string | null): void {
-    const error = code === null ? null : { code };
+  function publish(code: string | null, description?: string): void {
+    const error = code === null ? null : { code, ...(description !== undefined ? { description } : {}) };
     snapshot = session.tokens.size === 0 ? { status: "anonymous", user: null, error } : { status: "authenticated", user: session.user, error };
     queueMicrotask(() => {
       if (destroyed) return;
@@ -1301,11 +1324,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const code = boundedParam(url, "code", 2048);
     const state = boundedParam(url, "state", 256);
     const error = boundedParam(url, "error", 64);
+    const description = boundedParam(url, "error_description", 256);
     const iss = boundedParam(url, "iss", 512);
     return {
       ...(code !== undefined ? { code } : {}),
       ...(state !== undefined ? { state } : {}),
       ...(error !== undefined ? { error } : {}),
+      ...(description !== undefined ? { description } : {}),
       ...(iss !== undefined ? { iss } : {}),
     };
   }
@@ -1377,6 +1402,49 @@ function assertLanguageTags(value: string): string {
     throw new AuthError("invalid_request", "uiLocales must be 1 to 8 BCP 47 language tags.");
   }
   return tags.join(" ");
+}
+
+function assertReference(value: string, name: string): string {
+  if (value.length < 1 || value.length > 128 || /[^\x21-\x7e]/.test(value)) {
+    throw new AuthError("invalid_request", `${name} must be 1 to 128 characters.`);
+  }
+  return value;
+}
+
+function assertDatabase(value: string): string {
+  if (!/^[a-z][a-z0-9]{1,23}$/.test(value)) {
+    throw new AuthError("invalid_request", "database must be 2 to 24 lower-case letters and digits.");
+  }
+  return value;
+}
+
+function assertDisplay(value: string): "page" | "popup" | "touch" | "wap" {
+  if (value !== "page" && value !== "popup" && value !== "touch" && value !== "wap") {
+    throw new AuthError("invalid_request", "display must be page, popup, touch, or wap.");
+  }
+  return value;
+}
+
+function assertIdTokenHint(value: string): string {
+  const parts = value.split(".");
+  if (value.length < 20 || value.length > 8192 || parts.length !== 3 || parts.some((part) => part.length === 0 || !/^[A-Za-z0-9_-]+$/.test(part))) {
+    throw new AuthError("invalid_request", "idTokenHint must be a compact JWT.");
+  }
+  return value;
+}
+
+function assertClaims(value: string): string {
+  if (value.length === 0 || value.length > 4096) {
+    throw new AuthError("invalid_request", "claims must be a JSON object.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new AuthError("invalid_request", "claims must be a JSON object.");
+  }
+  if (!isRecord(parsed)) throw new AuthError("invalid_request", "claims must be a JSON object.");
+  return value;
 }
 
 function assertAcrValues(value: string): string {

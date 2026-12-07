@@ -29,6 +29,10 @@ const auth = createAuthClient({
 await auth.startLogin({ appState: "/orders" });
 ```
 
+`startLogin` and `stepUp` also take `organization` (an organization id or name, 1–128 characters), `connection`, `database`, and `claims`. `startLogin` takes `display` (`page`, `popup`, `touch`, or `wap`) and `idTokenHint`. These are sent on the authorize request, and on the pushed request when PAR is used. They are not an open parameter map. `organization` is not sent again when the access token is refreshed. A client that requires an organization and is called without one comes back with `error.description` `organization_required`.
+
+`getTokens().organization` is `{ id, name, roles }` when the ID token, or otherwise the access token, carries `org_id`, `org_name`, and `org_roles`. `fetchUser()` does not return those claims.
+
 On every page load, finish the redirect only when this URL is the callback:
 
 ```ts

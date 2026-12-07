@@ -1,7 +1,7 @@
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 import { encodeBase64Url } from "./base64url.js";
 import { AuthError } from "./errors.js";
-import type { User, UserInfo } from "./types.js";
+import type { OrganizationClaims, User, UserInfo } from "./types.js";
 
 export const SUPPORTED_ALGS = ["ES256", "RS256", "PS256", "ML-DSA-65"] as const;
 
@@ -128,6 +128,25 @@ export async function accessTokenHash(accessToken: string, alg: string): Promise
   const digest = await crypto.subtle.digest(hash, new TextEncoder().encode(accessToken));
   const bytes = new Uint8Array(digest);
   return encodeBase64Url(bytes.slice(0, bytes.byteLength / 2));
+}
+
+/**
+ * `org_id`, `org_name`, and `org_roles` from a claim map. Missing or malformed
+ * claims return undefined. This does not read UserInfo.
+ */
+export function organizationFromClaims(claims: Readonly<Record<string, unknown>>): OrganizationClaims | undefined {
+  const id = claims["org_id"];
+  const name = claims["org_name"];
+  const roles = claims["org_roles"];
+  if (typeof id !== "string" || id.length === 0 || id.length > 128) return undefined;
+  if (typeof name !== "string" || name.length === 0 || name.length > 128) return undefined;
+  if (!Array.isArray(roles) || roles.length > 32) return undefined;
+  const names: string[] = [];
+  for (const role of roles) {
+    if (typeof role !== "string" || role.length === 0 || role.length > 128) return undefined;
+    names.push(role);
+  }
+  return { id, name, roles: names };
 }
 
 /** Payload of a JWT this client already accepted. Unreadable input returns an empty object. */

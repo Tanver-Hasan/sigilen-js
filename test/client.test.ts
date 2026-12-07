@@ -7,6 +7,7 @@ import { loadOrCreateDpopKey } from "../src/dpop.js";
 import type { RefreshLock } from "../src/lock.js";
 import { createCodeChallenge } from "../src/pkce.js";
 import { memoryTokenCache, memoryTransactionStorage } from "../src/storage.js";
+import type { LoginOptions } from "../src/types.js";
 import {
   CLIENT_ID,
   ISSUER,
@@ -153,6 +154,170 @@ describe("createAuthClient", () => {
     await client.startLogin({ maxAge: 60 });
     await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
     assert.equal(client.getSnapshot().status, "authenticated");
+  });
+
+  it("C-09 sends organization and the other authorize fields and keeps response_type", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(scriptedFetch(keys, {}), (url) => {
+      authorize = url;
+    });
+    await assert.rejects(client.startLogin({ organization: "" }), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+    await assert.rejects(
+      client.startLogin({ organization: "x".repeat(129) }),
+      (error: unknown) => error instanceof AuthError && error.code === "invalid_request",
+    );
+    await assert.rejects(client.startLogin({ database: "Shop" }), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+    await assert.rejects(client.startLogin({ claims: "[]" }), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+    await assert.rejects(client.startLogin({ idTokenHint: "not-a-jwt" }), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+    const nativeDisplay: LoginOptions = { display: "page" };
+    Reflect.set(nativeDisplay, "display", "native");
+    await assert.rejects(client.startLogin(nativeDisplay), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+
+    const claims = JSON.stringify({ id_token: { acr: { essential: true, values: ["urn:verifyx:aal:2"] } } });
+    const hint = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature";
+    const login: LoginOptions = {
+      organization: "acme",
+      connection: "google-oidc",
+      database: "shop1",
+      display: "page",
+      idTokenHint: hint,
+      claims,
+    };
+    Reflect.set(login, "response_type", "token");
+    await client.startLogin(login);
+    const params = authorizeUrl(authorize).searchParams;
+    assert.deepEqual(params.getAll("response_type"), ["code"]);
+    assert.equal(params.get("organization"), "acme");
+    assert.equal(params.get("connection"), "google-oidc");
+    assert.equal(params.get("database"), "shop1");
+    assert.equal(params.get("display"), "page");
+    assert.equal(params.get("id_token_hint"), hint);
+    assert.equal(params.get("claims"), claims);
+    assert.equal(params.get("audience"), null);
+    assert.equal(params.get("invitation"), null);
+    assert.equal(params.get("screen_hint"), null);
+
+    await client.stepUp({ organization: "globex", connection: "okta", database: "default", claims, acrValues: "phr" });
+    const step = authorizeUrl(authorize).searchParams;
+    assert.equal(step.get("prompt"), "login");
+    assert.equal(step.get("organization"), "globex");
+    assert.equal(step.get("connection"), "okta");
+    assert.equal(step.get("database"), "default");
+    assert.equal(step.get("claims"), claims);
+    assert.equal(step.get("acr_values"), "phr");
+    assert.equal(step.get("id_token_hint"), null);
+  });
+
+  it("C-09 sends the same fields on a pushed authorization request", async () => {
+    const keys = await createSigningKeys();
+    const parBodies: URLSearchParams[] = [];
+    let navigated = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        parBodies,
+        discovery: { pushed_authorization_request_endpoint: `${ISSUER}/oauth/par` },
+      }),
+      (url) => {
+        navigated = url;
+      },
+      { par: true },
+    );
+    const claims = JSON.stringify({ id_token: { acr: { essential: true, values: ["phr"] } } });
+    const hint = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature";
+    await client.startLogin({
+      organization: "acme",
+      connection: "google-oidc",
+      database: "shop1",
+      display: "popup",
+      idTokenHint: hint,
+      claims,
+    });
+    const pushed = parBodies[0];
+    assert.equal(pushed?.get("organization"), "acme");
+    assert.equal(pushed?.get("connection"), "google-oidc");
+    assert.equal(pushed?.get("database"), "shop1");
+    assert.equal(pushed?.get("display"), "popup");
+    assert.equal(pushed?.get("id_token_hint"), hint);
+    assert.equal(pushed?.get("claims"), claims);
+    assert.equal(pushed?.get("response_type"), "code");
+    const url = authorizeUrl(navigated);
+    assert.equal(url.searchParams.get("request_uri"), "urn:ietf:params:oauth:request_uri:test");
+    assert.equal(url.searchParams.get("organization"), null);
+  });
+
+  it("C-16 keeps organization off refresh and off userinfo", async () => {
+    const keys = await createSigningKeys();
+    const org = { org_id: "org_acme", org_name: "acme", org_roles: ["owner"] };
+    const bodies: URLSearchParams[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenBodies: bodies,
+        userinfo: { sub: "user-1", name: "Ada Lovelace", org_id: "org_acme", org_name: "acme", org_roles: ["owner"] },
+        tokenResponse: async (body) => {
+          const refresh = body.get("grant_type") === "refresh_token";
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: refresh ? 3600 : 30, extra: org });
+          const id = await signIdToken(keys, {
+            nowSec: NOW / 1000,
+            nonce: refresh ? "refresh-nonce" : nonceFrom(authorize),
+            accessToken: access,
+            authTime: NOW / 1000,
+            extra: org,
+          });
+          return {
+            access_token: access,
+            token_type: "Bearer",
+            refresh_token: refresh ? "rt-2" : "rt-1",
+            id_token: id,
+            expires_in: refresh ? 3600 : 30,
+          };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { leewaySeconds: 60 },
+    );
+    await client.startLogin({ organization: "acme" });
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal(bodies[0]?.get("grant_type"), "authorization_code");
+    assert.equal(bodies[0]?.get("organization"), null);
+    const tokens = await client.getTokens();
+    assert.equal(bodies[1]?.get("grant_type"), "refresh_token");
+    assert.equal(bodies[1]?.get("organization"), null);
+    assert.equal(bodies[1]?.get("connection"), null);
+    assert.equal(bodies[1]?.get("database"), null);
+    assert.equal(bodies[1]?.get("display"), null);
+    assert.equal(bodies[1]?.get("id_token_hint"), null);
+    assert.equal(bodies[1]?.get("claims"), null);
+    assert.equal(tokens.idClaims["org_id"], "org_acme");
+    assert.equal(tokens.idClaims["org_name"], "acme");
+    assert.deepEqual(tokens.idClaims["org_roles"], ["owner"]);
+    assert.equal(tokens.accessClaims["org_id"], "org_acme");
+    assert.deepEqual(tokens.organization, { id: "org_acme", name: "acme", roles: ["owner"] });
+    const user = await client.fetchUser();
+    assert.equal(Object.hasOwn(user, "org_id"), false);
+    assert.equal(Object.hasOwn(user, "orgId"), false);
+    assert.equal(user.sub, "user-1");
+    assert.equal(Object.hasOwn(client.getSnapshot().user ?? {}, "org_id"), false);
+  });
+
+  it("C-17 surfaces organization_required from the authorize error", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(scriptedFetch(keys, {}), (url) => {
+      authorize = url;
+    });
+    await client.startLogin();
+    const state = authorizeUrl(authorize).searchParams.get("state") ?? "";
+    const returned = `${REDIRECT}?error=invalid_request&error_description=organization_required&state=${encodeURIComponent(state)}&iss=${encodeURIComponent(ISSUER)}`;
+    await assert.rejects(client.finishLogin(returned), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_request" && error.description === "organization_required";
+    });
+    assert.equal(client.getSnapshot().status, "anonymous");
+    assert.equal(client.getSnapshot().error?.code, "invalid_request");
+    assert.equal(client.getSnapshot().error?.description, "organization_required");
   });
 
   it("C-20 rejects a token response that omits token_type", async () => {
@@ -1317,6 +1482,7 @@ function scriptedFetch(
     readonly parBodies?: URLSearchParams[];
     readonly parResponse?: (body: URLSearchParams) => Record<string, unknown>;
     readonly tokenResponse?: (body: URLSearchParams, init?: RequestInit) => Promise<Record<string, unknown>>;
+    readonly userinfo?: Record<string, unknown>;
     readonly onCall?: (url: string, init?: RequestInit) => void;
     readonly api?: (url: string, init?: RequestInit) => Response | Promise<Response>;
     readonly jwks?: () => Record<string, unknown>;
@@ -1343,7 +1509,7 @@ function scriptedFetch(
       delete payload["dpop_nonce_header"];
       return jsonResponse(issuedScope(payload), status, nonce !== undefined ? { "dpop-nonce": nonce } : {});
     }
-    if (url === `${ISSUER}/userinfo`) return jsonResponse({ sub: "user-1", name: "Ada Lovelace", nickname: "Ada" });
+    if (url === `${ISSUER}/userinfo`) return jsonResponse(options.userinfo ?? { sub: "user-1", name: "Ada Lovelace", nickname: "Ada" });
     if (url === `${ISSUER}/revoke` || url === `${ISSUER}/logout`) return new Response(null, { status: 200 });
     if (url.startsWith(RESOURCE)) {
       if (options.api !== undefined) return options.api(url, init);
