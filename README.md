@@ -57,6 +57,87 @@ A `401` refreshes once and retries the API once. The refresh request itself is n
 
 `getTokens()` returns the access token, the ID token, and the verified claim sets. It also returns the refresh token when you passed a `tokenCache`. Use it when a page has to show them. The session snapshot still does not contain a token.
 
+## My Account (`/me/v1`)
+
+`auth.account` (or `createAccountClient(auth, options)`) calls the tenant's built-in My Account API using tokens pinned to `{issuer}/me/` (`myAccountAudience(issuer)`) and the required `account:*` scope. Grant the `{issuer}/me/` resource server and scopes to the public client in VerifyX, and include `myAccountAudience(issuer)` in `resource` at sign-in:
+
+```ts
+import {
+  createAuthClient,
+  isStepUpRequiredError,
+  myAccountAudience,
+} from "@verifyx/auth";
+
+const issuer = "https://acme.verifyx.example";
+const auth = createAuthClient({
+  issuer,
+  clientId: "tracker",
+  redirectUri: "https://tracker.example/callback",
+  resource: ["https://api.tracker.example", myAccountAudience(issuer)],
+  scope:
+    "openid profile email offline_access account:profile:read account:profile:write account:authenticators:read account:authenticators:manage",
+});
+
+// Read & update profile (RFC 7396 application/merge-patch+json; null removes optional fields)
+const profile = await auth.account.getProfile();
+const updated = await auth.account.updateProfile({ given_name: "Ada", picture: null });
+
+// Verified email / phone change
+const emailChallenge = await auth.account.startEmailChange("new@example.com");
+await auth.account.verifyEmailChange(emailChallenge.challengeId, "123456");
+
+// Sign-in methods (TOTP, email OTP, SMS OTP, recovery codes, rename, remove, password)
+const methods = await auth.account.listAuthenticationMethods();
+const totp = await auth.account.startTotpEnrollment();
+await auth.account.verifyTotpEnrollment(totp.challengeId, "123456", { name: "Work phone" });
+await auth.account.removeAuthenticationMethod(methods[0].id);
+
+// Sessions, connected apps (consents), linked identities, GDPR export & deletion
+const sessions = await auth.account.listSessions();
+await auth.account.revokeOtherSessions();
+const consents = await auth.account.listConsents();
+await auth.account.revokeConsent(consents[0].clientId);
+const identities = await auth.account.listIdentities();
+await auth.account.unlinkIdentity(identities[0].id);
+```
+
+### RFC 9470 step-up and DPoP
+
+When a sensitive `/me/v1/*` operation returns `401` with an RFC 9470 `WWW-Authenticate` (`Bearer` or `DPoP`) challenge (`error="insufficient_user_authentication"`), `auth.account` extracts `acr_values` and `max_age`, runs the configured step-up handler (or `startLoginPopup` by default), acquires a fresh token for `{issuer}/me/`, and **retries the request once**. If the retry still fails step-up, it throws `StepUpRequiredError` and never loops:
+
+```ts
+try {
+  await auth.account.changePassword(currentPassword, newPassword);
+} catch (error) {
+  if (isStepUpRequiredError(error)) {
+    await auth.stepUp({
+      resource: error.audience,
+      scope: error.requiredScope,
+      acrValues: error.acrValues,
+      maxAge: error.maxAge,
+    });
+  }
+}
+```
+
+Customize step-up via `createAuthClient({ ..., account: { onStepUp, stepUpMode: "popup" | "redirect" | "manual" } })` or `createAccountClient(auth, { onStepUp })`. When DPoP is enabled, every `/me/v1/*` request sends `Authorization: DPoP`, signs an ES256 proof with `ath`, and retries once on `use_dpop_nonce`.
+
+### Hosted passkey management
+
+Web applications cannot register passkeys for the tenant's sign-in origin directly. Send the user to VerifyX's hosted passkey page and re-read authoritative state on return:
+
+```ts
+// Open {issuer}/account/security/passkey?client_id=...&redirect_uri=...
+auth.account.openHostedPasskeyManagement({ mode: "enroll" });
+
+// On page load, parse and clean ?result=<outcome>.
+// SECURITY: returned.result is an unverified UX hint (verified: false) — never trust it as proof.
+const returned = auth.account.handleHostedAccountReturn(window.location.href);
+if (returned !== null) {
+  const latestMethods = await auth.account.listAuthenticationMethods();
+}
+```
+
 ## React
 
 The snapshot is built for `useSyncExternalStore`. It has `status`, `user`, and `error`. It never contains an access token, a refresh token, or an ID token.

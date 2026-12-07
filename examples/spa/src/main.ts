@@ -1,10 +1,18 @@
 import {
   AuthError,
   createAuthClient,
+  isAccountApiError,
+  isStepUpRequiredError,
+  myAccountAudience,
   sessionTokenCache,
+  type AccountProfile,
+  type AccountProfileAttribute,
   type AuthClient,
+  type AuthenticationMethod,
   type SessionSnapshot,
+  type StepUpRequiredError,
   type TokenSet,
+  type TotpEnrollmentChallenge,
   type User,
   type UserInfo,
 } from "@verifyx/auth";
@@ -12,6 +20,12 @@ import {
 const CONFIG_KEY = "verifyx.example.config";
 const BAG_KEY = "marlow.bag";
 const PLACED_KEY = "marlow.orders";
+const ACCOUNT_DEMO_SCOPES = [
+  "account:profile:read",
+  "account:profile:write",
+  "account:authenticators:read",
+  "account:authenticators:manage",
+] as const;
 
 interface AppConfig {
   readonly issuer: string;
@@ -20,6 +34,7 @@ interface AppConfig {
   readonly resource: string;
   readonly scope: string;
   readonly storage: "memory" | "session";
+  readonly useAccountApi: boolean;
 }
 
 interface Line {
@@ -56,6 +71,7 @@ const fields = {
   redirect: requiredInput("redirect"),
   resource: requiredInput("resource"),
   scope: requiredInput("scope"),
+  useAccountApi: requiredInput("use-account-api"),
 };
 
 fields.redirect.value = `${location.origin}${location.pathname}`;
@@ -64,6 +80,10 @@ if (saved !== null) applyConfig(saved);
 else applyEnvDefaults();
 
 let client: AuthClient | null = null;
+let loadedAccountProfile: AccountProfile | null = null;
+let pendingTotp: TotpEnrollmentChallenge | null = null;
+let pendingStepUp: StepUpRequiredError | null = null;
+let hostedReturnBanner: string | null = null;
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -113,6 +133,61 @@ document.querySelector("#sign-out")?.addEventListener("click", () => {
   void client?.logout({ returnTo: fields.redirect.value });
 });
 
+requiredElement<HTMLFormElement>("#profile-edit-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveAccountProfile();
+});
+
+requiredElement<HTMLButtonElement>("#profile-reload").addEventListener("click", () => {
+  if (client !== null) void loadSelfServiceProfile(client);
+});
+
+requiredElement<HTMLButtonElement>("#totp-start").addEventListener("click", () => {
+  if (client !== null) void beginTotp(client);
+});
+
+requiredElement<HTMLButtonElement>("#methods-reload").addEventListener("click", () => {
+  if (client !== null) void loadAuthenticationMethods(client);
+});
+
+requiredElement<HTMLFormElement>("#totp-verify-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (client !== null) void finishTotp(client);
+});
+
+requiredElement<HTMLButtonElement>("#totp-cancel").addEventListener("click", () => {
+  resetTotpForm();
+});
+
+requiredElement<HTMLButtonElement>("#passkey-enroll").addEventListener("click", () => {
+  if (client === null) return;
+  try {
+    client.account.openHostedPasskeyManagement({ mode: "enroll" });
+  } catch (error) {
+    text("#methods-note", accountErrorMessage(error));
+  }
+});
+
+requiredElement<HTMLButtonElement>("#passkey-manage").addEventListener("click", () => {
+  if (client === null) return;
+  try {
+    client.account.openHostedPasskeyManagement({ mode: "manage" });
+  } catch (error) {
+    text("#methods-note", accountErrorMessage(error));
+  }
+});
+
+requiredElement<HTMLButtonElement>("#step-up-action").addEventListener("click", () => {
+  if (client === null || pendingStepUp === null) return;
+  const step = pendingStepUp;
+  void client.stepUp({
+    resource: step.audience,
+    scope: mergeScopes(fields.scope.value, [...ACCOUNT_DEMO_SCOPES, step.requiredScope]),
+    ...(step.acrValues !== undefined ? { acrValues: step.acrValues } : {}),
+    ...(step.maxAge !== undefined ? { maxAge: step.maxAge } : {}),
+  });
+});
+
 const initial = saved ?? null;
 if (initial !== null) {
   client = openClient(initial);
@@ -136,12 +211,16 @@ async function start(config: AppConfig): Promise<void> {
 }
 
 function openClient(config: AppConfig): AuthClient {
+  const resources: string[] = [];
+  if (config.resource.length > 0) resources.push(config.resource);
+  if (config.useAccountApi) resources.push(myAccountAudience(config.issuer));
+  const scope = config.useAccountApi ? mergeScopes(config.scope, ACCOUNT_DEMO_SCOPES) : config.scope;
   return createAuthClient({
     issuer: config.issuer,
     clientId: config.clientId,
     redirectUri: config.redirectUri,
-    scope: config.scope,
-    ...(config.resource.length > 0 ? { resource: config.resource } : {}),
+    scope,
+    ...(resources.length === 1 ? { resource: resources[0] } : resources.length > 1 ? { resource: resources } : {}),
     ...(config.storage === "session" ? { tokenCache: sessionTokenCache() } : {}),
     fetch: tenantFetch(config.issuer),
   });
@@ -150,6 +229,14 @@ function openClient(config: AppConfig): AuthClient {
 async function boot(auth: AuthClient): Promise<void> {
   try {
     await auth.whenReady();
+    // Parse and clean ?result=<outcome> when returning from a hosted passkey/security page.
+    // Remember: result is an unverified UX hint only; always re-read authoritative state via /me/v1.
+    const hostedReturn = auth.account.handleHostedAccountReturn(location.href);
+    if (hostedReturn !== null) {
+      hostedReturnBanner = `Returned from hosted account page (hint: "${hostedReturn.result}"). Refreshing authoritative sign-in methods from /me/v1.`;
+      history.replaceState(null, "", "#account");
+      showView("account", false);
+    }
     const result = await auth.handleRedirect(location.href);
     paintSession(auth);
     if (result === null && auth.getSnapshot().status !== "authenticated") await auth.checkSession();
@@ -291,6 +378,262 @@ async function loadAccount(snapshot: SessionSnapshot, generation: number): Promi
   } else if (tokensResult.status === "fulfilled") {
     text("#account-note", message(profileResult.reason));
   }
+  const returnNote = requiredElement<HTMLElement>("#hosted-return-note");
+  if (hostedReturnBanner !== null) {
+    returnNote.textContent = hostedReturnBanner;
+    returnNote.hidden = false;
+  } else {
+    returnNote.hidden = true;
+  }
+  if (auth.hasScope("account:profile:read", { resource: auth.account.audience })) {
+    await loadSelfServiceProfile(auth);
+  } else {
+    paintEditableProfile(null);
+    text("#profile-edit-note", "Enable My Account access in Tenant setup to edit profile attributes via /me/v1/profile.");
+  }
+  if (auth.hasScope("account:authenticators:read", { resource: auth.account.audience })) {
+    await loadAuthenticationMethods(auth);
+  } else {
+    paintAuthMethods(auth, []);
+    text("#methods-note", "Enable My Account access in Tenant setup to manage TOTP and view passkeys via /me/v1/authentication-methods.");
+  }
+}
+
+async function loadSelfServiceProfile(auth: AuthClient): Promise<void> {
+  clearStepUpBanner();
+  try {
+    const profile = await auth.account.getProfile();
+    loadedAccountProfile = profile;
+    paintEditableProfile(profile);
+    text("#profile-edit-note", "");
+  } catch (error) {
+    handleAccountActionError(error, "#profile-edit-note");
+  }
+}
+
+function paintEditableProfile(profile: AccountProfile | null): void {
+  const container = requiredElement<HTMLElement>("#profile-edit-fields");
+  container.replaceChildren();
+  const saveButton = requiredElement<HTMLButtonElement>("#profile-save");
+  if (profile === null) {
+    saveButton.disabled = true;
+    return;
+  }
+  let hasEditable = false;
+  for (const attr of profile.attributes) {
+    if (attr.type === "boolean") continue;
+    const field = document.createElement("div");
+    field.className = "field";
+    const label = document.createElement("label");
+    const inputId = `me-attr-${attr.name}`;
+    label.htmlFor = inputId;
+    label.textContent = attr.displayName;
+    const input = document.createElement("input");
+    input.id = inputId;
+    input.name = attr.name;
+    input.type = attr.type === "url" ? "url" : "text";
+    input.value = attr.value === null ? "" : String(attr.value);
+    input.dataset["attrName"] = attr.name;
+    input.dataset["attrType"] = attr.type;
+    if (attr.policy === "read_only") {
+      input.disabled = true;
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = readOnlyHint(attr);
+      field.append(label, input, hint);
+    } else {
+      hasEditable = true;
+      field.append(label, input);
+    }
+    container.append(field);
+  }
+  saveButton.disabled = !hasEditable;
+}
+
+function readOnlyHint(attr: AccountProfileAttribute): string {
+  switch (attr.readOnlyReason) {
+    case "verified_flow_only":
+      return "Changed only through a verified email or phone change flow.";
+    case "upstream_owned":
+      return "Managed by your upstream identity provider.";
+    case "system_managed":
+      return "Managed by the system.";
+    default:
+      return "Read-only.";
+  }
+}
+
+async function saveAccountProfile(): Promise<void> {
+  if (client === null || loadedAccountProfile === null) return;
+  clearStepUpBanner();
+  const inputs = Array.from(document.querySelectorAll<HTMLInputElement>("#profile-edit-fields input[data-attr-name]"));
+  const patch: Record<string, string | number | null> = {};
+  for (const input of inputs) {
+    if (input.disabled) continue;
+    const attrName = input.dataset["attrName"];
+    if (attrName === undefined) continue;
+    const existing = loadedAccountProfile.attributes.find((item) => item.name === attrName);
+    const trimmed = input.value.trim();
+    const nextValue =
+      trimmed.length === 0
+        ? null
+        : input.dataset["attrType"] === "number" && Number.isFinite(Number(trimmed))
+          ? Number(trimmed)
+          : trimmed;
+    if (existing !== undefined && existing.value === nextValue) continue;
+    patch[attrName] = nextValue;
+  }
+  if (Object.keys(patch).length === 0) {
+    text("#profile-edit-note", "No profile changes to save.");
+    return;
+  }
+  try {
+    const updated = await client.account.updateProfile(patch);
+    loadedAccountProfile = updated;
+    paintEditableProfile(updated);
+    text("#profile-edit-note", "Profile saved.");
+  } catch (error) {
+    handleAccountActionError(error, "#profile-edit-note");
+  }
+}
+
+async function loadAuthenticationMethods(auth: AuthClient): Promise<void> {
+  clearStepUpBanner();
+  try {
+    const methods = await auth.account.listAuthenticationMethods();
+    paintAuthMethods(auth, methods);
+    if (hostedReturnBanner !== null) {
+      hostedReturnBanner = null;
+    }
+    text("#methods-note", methods.length > 0 ? "" : "No second-step methods or passkeys enrolled yet.");
+  } catch (error) {
+    handleAccountActionError(error, "#methods-note");
+  }
+}
+
+function paintAuthMethods(auth: AuthClient, methods: readonly AuthenticationMethod[]): void {
+  const list = requiredElement<HTMLElement>("#auth-methods");
+  const empty = requiredElement<HTMLElement>("#methods-empty");
+  list.replaceChildren();
+  empty.hidden = methods.length > 0;
+  const canManage = auth.hasScope("account:authenticators:manage", { resource: auth.account.audience });
+  for (const method of methods) {
+    const item = document.createElement("li");
+    const row = document.createElement("div");
+    row.className = "method-row";
+    const info = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = method.name ?? methodLabel(method.type);
+    const meta = document.createElement("div");
+    meta.className = "method-meta";
+    const added = new Date(method.createdAt * 1000).toLocaleDateString();
+    meta.textContent = `${methodLabel(method.type)} · Added ${added}`;
+    info.append(title, meta);
+    row.append(info);
+    if (canManage) {
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "quiet";
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", () => {
+        void removeMethod(auth, method.id);
+      });
+      row.append(removeBtn);
+    }
+    item.append(row);
+    list.append(item);
+  }
+}
+
+function methodLabel(type: AuthenticationMethod["type"]): string {
+  if (type === "totp") return "Authenticator app (TOTP)";
+  if (type === "passkey") return "Passkey";
+  if (type === "sms") return "Text message (SMS)";
+  return "Email code";
+}
+
+async function beginTotp(auth: AuthClient): Promise<void> {
+  clearStepUpBanner();
+  try {
+    const challenge = await auth.account.startTotpEnrollment();
+    pendingTotp = challenge;
+    text("#totp-secret", challenge.secret);
+    text("#totp-uri", challenge.otpauthUri);
+    requiredElement<HTMLFormElement>("#totp-verify-form").hidden = false;
+    requiredInput("totp-code").value = "";
+    requiredInput("totp-name").value = "";
+    requiredInput("totp-code").focus();
+    text("#methods-note", "Enter the 6-digit code from your authenticator app to finish setup.");
+  } catch (error) {
+    handleAccountActionError(error, "#methods-note");
+  }
+}
+
+async function finishTotp(auth: AuthClient): Promise<void> {
+  if (pendingTotp === null) return;
+  clearStepUpBanner();
+  const code = requiredInput("totp-code").value.trim();
+  const label = requiredInput("totp-name").value.trim();
+  try {
+    const created = await auth.account.verifyTotpEnrollment(
+      pendingTotp.challengeId,
+      code,
+      label.length > 0 ? { name: label } : undefined,
+    );
+    resetTotpForm();
+    text("#methods-note", `Activated ${created.name ?? "authenticator app"}.`);
+    await loadAuthenticationMethods(auth);
+  } catch (error) {
+    handleAccountActionError(error, "#methods-note");
+  }
+}
+
+async function removeMethod(auth: AuthClient, id: string): Promise<void> {
+  clearStepUpBanner();
+  try {
+    await auth.account.removeAuthenticationMethod(id);
+    text("#methods-note", "Authentication method removed.");
+    await loadAuthenticationMethods(auth);
+  } catch (error) {
+    handleAccountActionError(error, "#methods-note");
+  }
+}
+
+function resetTotpForm(): void {
+  pendingTotp = null;
+  text("#totp-secret", "");
+  text("#totp-uri", "");
+  requiredElement<HTMLFormElement>("#totp-verify-form").hidden = true;
+}
+
+function clearStepUpBanner(): void {
+  pendingStepUp = null;
+  requiredElement<HTMLElement>("#step-up-banner").hidden = true;
+}
+
+function handleAccountActionError(error: unknown, noteSelector: string): void {
+  if (isStepUpRequiredError(error)) {
+    pendingStepUp = error;
+    text("#step-up-text", error.description ?? "Recent or stronger sign-in is required to complete this action.");
+    requiredElement<HTMLElement>("#step-up-banner").hidden = false;
+    text(noteSelector, "");
+    return;
+  }
+  text(noteSelector, accountErrorMessage(error));
+}
+
+function accountErrorMessage(error: unknown): string {
+  if (isAccountApiError(error)) {
+    const details = error.errors?.map((item) => item.message).join(" ");
+    return details !== undefined && details.length > 0 ? details : `${error.code}: ${error.message}`;
+  }
+  return message(error);
+}
+
+function mergeScopes(existing: string, required: readonly string[]): string {
+  const scopes = new Set(existing.split(/\s+/).filter((item) => item.length > 0));
+  for (const scope of required) scopes.add(scope);
+  return [...scopes].join(" ");
 }
 
 function paintIdentity(name: string, email: string, picture: string | undefined): void {
@@ -609,6 +952,7 @@ function configFromForm(): AppConfig {
     resource: fields.resource.value.trim(),
     scope: fields.scope.value.trim(),
     storage: storage === "session" ? "session" : "memory",
+    useAccountApi: fields.useAccountApi.checked,
   };
 }
 
@@ -629,6 +973,7 @@ function applyConfig(config: AppConfig): void {
   fields.redirect.value = config.redirectUri;
   fields.resource.value = config.resource;
   fields.scope.value = config.scope;
+  fields.useAccountApi.checked = config.useAccountApi;
   const choice = form.querySelector<HTMLInputElement>(`input[name="storage"][value="${config.storage}"]`);
   if (choice !== null) choice.checked = true;
 }
@@ -654,7 +999,8 @@ function isConfig(value: unknown): value is AppConfig {
     typeof record["redirectUri"] === "string" &&
     typeof record["resource"] === "string" &&
     typeof record["scope"] === "string" &&
-    (record["storage"] === "memory" || record["storage"] === "session")
+    (record["storage"] === "memory" || record["storage"] === "session") &&
+    typeof record["useAccountApi"] === "boolean"
   );
 }
 

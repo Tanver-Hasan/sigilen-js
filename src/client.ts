@@ -1,4 +1,6 @@
 import { errors, type JWTVerifyGetKey } from "jose";
+import { createBoundAccountClient, registerAccountClientHooks } from "./account.js";
+import type { AccountClient, AccountClientOptions } from "./account-types.js";
 import { randomUrlToken } from "./base64url.js";
 import { isAuthorizationCallback, withoutAuthorizationResponse } from "./callback.js";
 import { browserRefreshLock, runLocked, type LockChain, type RefreshLock } from "./lock.js";
@@ -87,9 +89,17 @@ export interface AuthClientOptions {
    * keeps the token in that cache, because that is how a tab survives reload.
    */
   readonly isolateRefreshToken?: boolean;
+  /** Optional configuration for {@link AuthClient.account} (RFC 9470 step-up handler, timeout, etc.). */
+  readonly account?: AccountClientOptions;
 }
 
 export interface AuthClient {
+  /** Normalized tenant issuer URL. */
+  readonly issuer: string;
+  readonly clientId: string;
+  readonly redirectUri: string;
+  /** End-user self-service My Account API (`/me/v1/*`) and hosted passkey return helpers. */
+  readonly account: AccountClient;
   startLogin(options?: LoginOptions): Promise<void>;
   /** Sign in again with `prompt=login`, for a missing scope or a stronger `acr`. */
   stepUp(options?: StepUpOptions): Promise<void>;
@@ -244,24 +254,50 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const ready = restore();
   if (options.refreshOnWake !== false) attachWakeRefresh();
 
-  return {
+  const stepUpLogin = (step?: StepUpOptions): Promise<void> =>
+    begin(
+      {
+        prompt: "login",
+        ...(step?.scope !== undefined ? { scope: step.scope } : {}),
+        ...(step?.acrValues !== undefined ? { acrValues: step.acrValues } : {}),
+        ...(step?.maxAge !== undefined ? { maxAge: step.maxAge } : {}),
+        ...(step?.appState !== undefined ? { appState: step.appState } : {}),
+        ...(step?.resource !== undefined ? { resource: step.resource } : {}),
+        ...(step?.organization !== undefined ? { organization: step.organization } : {}),
+        ...(step?.connection !== undefined ? { connection: step.connection } : {}),
+        ...(step?.database !== undefined ? { database: step.database } : {}),
+        ...(step?.claims !== undefined ? { claims: step.claims } : {}),
+      },
+      navigate,
+    );
+
+  const sessionContext = (): { readonly resources: readonly string[]; readonly scope: string } => ({
+    resources: session.resources.length > 0 ? session.resources : configuredResources,
+    scope: session.requestedScope,
+  });
+
+  const account = createBoundAccountClient(
+    {
+      issuer,
+      clientId: options.clientId,
+      redirectUri: options.redirectUri,
+      getGrant,
+      startLoginPopup,
+      stepUp: stepUpLogin,
+      navigate,
+      assertLive,
+      sessionContext,
+    },
+    options.account,
+  );
+
+  const authClient: AuthClient = {
+    issuer,
+    clientId: options.clientId,
+    redirectUri: options.redirectUri,
+    account,
     startLogin: (login) => begin(login ?? {}, navigate),
-    stepUp: (step) =>
-      begin(
-        {
-          prompt: "login",
-          ...(step?.scope !== undefined ? { scope: step.scope } : {}),
-          ...(step?.acrValues !== undefined ? { acrValues: step.acrValues } : {}),
-          ...(step?.maxAge !== undefined ? { maxAge: step.maxAge } : {}),
-          ...(step?.appState !== undefined ? { appState: step.appState } : {}),
-          ...(step?.resource !== undefined ? { resource: step.resource } : {}),
-          ...(step?.organization !== undefined ? { organization: step.organization } : {}),
-          ...(step?.connection !== undefined ? { connection: step.connection } : {}),
-          ...(step?.database !== undefined ? { database: step.database } : {}),
-          ...(step?.claims !== undefined ? { claims: step.claims } : {}),
-        },
-        navigate,
-      ),
+    stepUp: stepUpLogin,
     checkSession,
     startLoginPopup,
     handleRedirect,
@@ -289,6 +325,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       assertLive();
     },
   };
+
+  registerAccountClientHooks(authClient, { navigate, assertLive, sessionContext });
+  return authClient;
 
   function emptySession(): Session {
     return { tokens: new Map(), user: null, resources: [], requestedScope: defaultScope };

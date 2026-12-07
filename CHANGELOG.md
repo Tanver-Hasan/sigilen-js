@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added the `account` module (`client.account` and `createAccountClient`) for VerifyX's My Account API (`/me/v1/*`): profile read/merge-patch, verified email and phone changes, authentication methods (TOTP, email OTP, SMS OTP, recovery codes, rename, remove, password change), sessions, connected app consents, linked identities, data export, and account deletion targeting `{issuer}/me/` (`myAccountAudience`) with DPoP support, RFC 9470 step-up auto-retry once (`parseStepUpChallenge`, `StepUpRequiredError`, `AccountApiError`), and hosted passkey return helpers (`buildHostedPasskeyUrl`, `buildHostedAccountUrl`, `handleHostedAccountReturn`).
 - Sign-in can send `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims`. `organization` stays off the refresh request. `getTokens().organization` reads `org_id`, `org_name`, and `org_roles`.
 - The package is a browser client. `clientSecret` is rejected.
 - Access tokens are opaque. Expiry uses `expires_in`, and scope uses the token response.

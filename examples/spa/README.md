@@ -1,6 +1,6 @@
 # Tenant sample
 
-Marlow is a small shop. The catalog is public. Sign-in, through `@verifyx/auth`, opens the bag, orders, and account. Account shows the profile, the ID token and access token claims, and the tokens for this sign-in. If an API resource is set, Orders loads a JSON list from that origin.
+Marlow is a small shop. The catalog is public. Sign-in, through `@verifyx/auth`, opens the bag, orders, and account. Account shows the profile, self-service profile editing (`/me/v1/profile`), authenticator app (TOTP) enrollment and method removal (`/me/v1/authentication-methods`), hosted passkey management with return handling, the ID token and access token claims, and the tokens for this sign-in. If an API resource is set, Orders loads a JSON list from that origin.
 
 ## Register the client
 
@@ -9,9 +9,10 @@ In the tenant, register a public client:
 - Grant: authorization code
 - Redirect URI: `http://localhost:5173/`
 - Scopes: `openid`, `profile`, `email`, `offline_access`, plus any API scope you will check
+- Optional My Account self-service: grant the built-in `{issuer}/me/` resource server and scopes (`account:profile:read`, `account:profile:write`, `account:authenticators:read`, `account:authenticators:manage`) to this client, then check **Request My Account self-service access** in Tenant setup
 - Post-logout redirect URI: `http://localhost:5173/` if you use Sign out
 
-The issuer is `https://{tenant}.verifyx.tanver.xyz`.
+The issuer is `https://<tenant>.verifyx.example`.
 
 ## Run
 

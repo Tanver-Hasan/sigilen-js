@@ -127,6 +127,70 @@
           </div>
           <h2>Profile</h2>
           <dl id="profile-fields" class="facts"></dl>
+
+          <section id="account-self-service" class="account-panel" aria-labelledby="self-service-heading">
+            <h2 id="self-service-heading">Manage your account</h2>
+            <p id="hosted-return-note" class="note" role="status" hidden></p>
+            <p id="step-up-banner" class="alert" role="alert" hidden>
+              <span id="step-up-text"></span>
+              <button id="step-up-action" type="button" class="quiet">Verify again</button>
+            </p>
+
+            <h3>Edit profile</h3>
+            <p class="hint">Updates allowed attributes through <code>PATCH /me/v1/profile</code> (RFC 7396 merge patch).</p>
+            <form id="profile-edit-form" class="account-form">
+              <div id="profile-edit-fields"></div>
+              <div class="action-row">
+                <button id="profile-save" type="submit">Save profile</button>
+                <button id="profile-reload" type="button" class="quiet">Reload</button>
+              </div>
+              <p id="profile-edit-note" class="note" role="status"></p>
+            </form>
+
+            <h3>Sign-in methods &amp; authenticator app (TOTP)</h3>
+            <p id="methods-empty" class="hint">No sign-in methods loaded yet.</p>
+            <ul id="auth-methods" class="lines" role="list"></ul>
+            <div class="action-row">
+              <button id="totp-start" type="button">Add authenticator app (TOTP)</button>
+              <button id="methods-reload" type="button" class="quiet">Refresh methods</button>
+            </div>
+            <form id="totp-verify-form" class="account-form totp-setup" hidden>
+              <p class="hint">Add this secret to your authenticator app, then enter the 6-digit code to activate it.</p>
+              <dl class="facts">
+                <div>
+                  <dt><span>Manual secret</span></dt>
+                  <dd><code id="totp-secret"></code></dd>
+                </div>
+                <div>
+                  <dt><span>Provisioning URI</span></dt>
+                  <dd><code id="totp-uri"></code></dd>
+                </div>
+              </dl>
+              <div class="field">
+                <label for="totp-code">6-digit code</label>
+                <input id="totp-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" required />
+              </div>
+              <div class="field">
+                <label for="totp-name">Device label (optional)</label>
+                <input id="totp-name" name="name" type="text" maxlength="50" placeholder="Work phone" />
+              </div>
+              <div class="action-row">
+                <button id="totp-verify" type="submit">Verify &amp; activate</button>
+                <button id="totp-cancel" type="button" class="quiet">Cancel</button>
+              </div>
+            </form>
+            <p id="methods-note" class="note" role="status"></p>
+
+            <h3>Passkeys</h3>
+            <p class="hint">
+              Web applications cannot create a passkey for the tenant sign-in domain directly. Open VerifyX’s hosted passkey page; on return, this page clears <code>?result=</code> and re-reads authoritative state from <code>/me/v1/authentication-methods</code>.
+            </p>
+            <div class="action-row">
+              <button id="passkey-enroll" type="button">Add a passkey</button>
+              <button id="passkey-manage" type="button" class="quiet">Manage passkeys &amp; security</button>
+            </div>
+          </section>
+
           <div class="session">
           <h2>ID token claims</h2>
           <dl id="id-claims" class="facts"></dl>
@@ -256,6 +320,13 @@
               enterkeyhint="done"
               aria-describedby="redirect-hint"
             />
+          </div>
+          <div class="field">
+            <div class="choice">
+              <input id="use-account-api" type="checkbox" name="useAccountApi" />
+              <label for="use-account-api">Request My Account self-service access (<code>{issuer}/me/</code>)</label>
+            </div>
+            <p class="hint">Adds the tenant’s <code>/me/</code> audience and <code>account:profile:*</code> + <code>account:authenticators:*</code> scopes (must be granted to this client in VerifyX).</p>
           </div>
           <fieldset aria-describedby="storage-hint">
             <legend>Token storage</legend>
