@@ -50,6 +50,8 @@ export interface GrantRequest {
   readonly scope?: string;
   /** Origins that may receive this audience's token when the audience is not that origin. */
   readonly allowedOrigins?: readonly string[];
+  /** Bypass token leeway check and rotate the refresh token immediately. */
+  readonly forceRefresh?: boolean;
 }
 
 /**
@@ -65,6 +67,7 @@ export interface OrganizationClaims {
 
 export interface TokenSet {
   readonly accessToken: string;
+  readonly tokenType?: "Bearer" | "DPoP";
   readonly idToken?: string;
   readonly refreshToken?: string;
   /** Payload of the verified access token. */
@@ -112,6 +115,8 @@ export interface LoginOptions {
   readonly idTokenHint?: string;
   /** OIDC claims request, as JSON. Sent as `claims`. VerifyX enforces only the `acr` member. */
   readonly claims?: string;
+  /** Cancels an in-flight {@link AuthClient.startLoginPopup} when aborted. */
+  readonly signal?: AbortSignal;
 }
 
 export interface LoginResult {

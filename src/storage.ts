@@ -70,19 +70,19 @@ export function sessionTransactionStorage(): TransactionStorage {
  * Tab-scoped token cache. Any script that can run on the page can read it.
  * Prefer {@link memoryTokenCache} unless a reload must keep the session.
  */
-export function sessionTokenCache(): TokenCache {
+export function sessionTokenCache(key = SESSION_TOKEN_KEY): TokenCache {
   const storage = globalThis.sessionStorage;
   return {
     read: () => {
-      const raw = storage.getItem(SESSION_TOKEN_KEY);
+      const raw = storage.getItem(key);
       if (raw === null) return null;
       return parseStoredSession(raw);
     },
     write: (session) => {
-      storage.setItem(SESSION_TOKEN_KEY, JSON.stringify(session));
+      storage.setItem(key, JSON.stringify(session));
     },
     clear: () => {
-      storage.removeItem(SESSION_TOKEN_KEY);
+      storage.removeItem(key);
     },
   };
 }
