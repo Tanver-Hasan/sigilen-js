@@ -5,7 +5,7 @@ import { browserRefreshLock, runLocked, type LockChain, type RefreshLock } from 
 import { assertApplicationUrl, discoveryUrl, normalizeIssuer, parseMetadata, type AuthorizationServerMetadata } from "./discovery.js";
 import { AuthError, cleanDescription } from "./errors.js";
 import { createCodeChallenge, createCodeVerifier } from "./pkce.js";
-import { createDpopProof, deleteDpopKey, loadOrCreateDpopKey, publicKeyThumbprint } from "./dpop.js";
+import { clearDpopMemoryCache, createDpopProof, deleteDpopKey, loadOrCreateDpopKey, publicKeyThumbprint } from "./dpop.js";
 import { createRefreshVault, type RefreshVault } from "./refresh-vault.js";
 import {
   memoryTokenCache,
@@ -23,6 +23,7 @@ import {
   accessTokenHash,
   algorithmsFor,
   claimsOf,
+  dpopThumbprintFromToken,
   expiresAtFromToken,
   organizationFromClaims,
   isJwks,
@@ -59,9 +60,10 @@ export interface AuthClientOptions {
   readonly par?: boolean;
   /**
    * Send DPoP proofs. When omitted, proofs are on only if discovery advertises
-   * ES256 and this runtime can create a non-extractable key.
+   * ES256 and this runtime can create a non-extractable key. Set `"required"`
+   * to refuse bearer downgrades.
    */
-  readonly dpop?: boolean;
+  readonly dpop?: boolean | "required";
   readonly transactionStorage?: TransactionStorage;
   readonly tokenCache?: TokenCache;
   /** Cross-tab lock. The browser uses the Web Locks API when this is omitted. */
@@ -69,7 +71,9 @@ export interface AuthClientOptions {
   readonly fetch?: typeof fetch;
   readonly navigate?: (url: string) => void;
   /** Replaces `window.open` for {@link AuthClient.startLoginPopup}. */
-  readonly openWindow?: (url: string) => void;
+  readonly openWindow?: (url: string) => { readonly closed: boolean; close(): void } | null | void;
+  /** Maximum wait for {@link AuthClient.startLoginPopup} in ms (1,000–900,000). Default 300,000. */
+  readonly popupTimeoutMs?: number;
   /** Replaces `window` for the popup reply. Tests dispatch `MessageEvent` here. */
   readonly messageTarget?: EventTarget;
   readonly now?: () => number;
@@ -98,7 +102,7 @@ export interface AuthClient {
    * Top-level `prompt=none` check. There is no hidden iframe. A second call
    * within 60 seconds throws `invalid_request`.
    */
-  checkSession(): Promise<void>;
+  checkSession(options?: { readonly appState?: string }): Promise<void>;
   /**
    * Open a sign-in window. The popup page posts `{ type: "authorization_response", url }`
    * to `window.opener`. A message from another origin is ignored.
@@ -216,19 +220,21 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const configuredResources = resolveResources(options.resource);
   const leewayMs = seconds(options.leewaySeconds, 60, 300, "leewaySeconds") * 1000;
   const clockSkewSeconds = seconds(options.clockSkewSeconds, 30, 120, "clockSkewSeconds");
+  const popupTimeoutMs = popupTimeout(options.popupTimeoutMs);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const navigate = options.navigate ?? defaultNavigate;
   const now = options.now ?? Date.now;
   const transactions = options.transactionStorage ?? defaultTransactionStorage();
   const isolateRefresh = options.tokenCache === undefined && options.isolateRefreshToken !== false;
   const tokenCache = options.tokenCache ?? memoryTokenCache();
-  const vault: RefreshVault | null = isolateRefresh ? createRefreshVault(fetchImpl) : null;
+  const vault: RefreshVault | null = isolateRefresh ? createRefreshVault(fetchImpl, options.fetch === undefined) : null;
   const transactionKey = `verifyx.tx.${options.clientId}`;
   const silentKey = `verifyx.silent.${options.clientId}`;
 
   let session: Session = emptySession();
   let snapshot: SessionSnapshot = SERVER_SNAPSHOT;
   let destroyed = false;
+  let generation = 0;
   const listeners = new Set<() => void>();
   let metadataPromise: Promise<AuthorizationServerMetadata> | null = null;
   let jwksCache: { readonly keys: JWTVerifyGetKey; readonly at: number } | null = null;
@@ -241,6 +247,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   let dpopKeyPromise: Promise<CryptoKeyPair> | null = null;
   let memorySilentAt = 0;
   let popupCleanup: (() => void) | undefined;
+  let popupReject: ((error: AuthError) => void) | undefined;
   let wake: ((event: Event) => void) | undefined;
   const logoutChannel = openLogoutChannel();
 
@@ -249,8 +256,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   async function accountStepUp(challenge: StepUpChallenge, scope: AccountScope): Promise<void> {
     const audience = myAccountAudience(issuer);
-    const resource = configuredResources.includes(audience) ? configuredResources : [audience, ...configuredResources];
-    const parts = new Set(defaultScope.split(/\s+/).filter((part) => part.length > 0));
+    const resource = [...new Set([audience, ...session.resources, ...configuredResources])];
+    const parts = new Set(
+      [...session.requestedScope.split(/\s+/), ...defaultScope.split(/\s+/)].filter((part) => part.length > 0),
+    );
     parts.add(scope);
     await startLoginPopup({
       prompt: "login",
@@ -294,8 +303,15 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       redirectUri: options.redirectUri,
       getGrant,
       navigate,
+      assertLive,
       sessionEnded: () => {
         forgetSession(null);
+        logoutChannel?.postMessage({ type: "logout" });
+        if (options.dpop !== false) {
+          dpopKeyPromise = null;
+          dpopChoice = undefined;
+          void deleteDpopKey(options.clientId).catch(() => undefined);
+        }
       },
       stepUp: (challenge, scope) => accountStepUp(challenge, scope),
       fetch: fetchImpl,
@@ -339,23 +355,34 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     go(url);
   }
 
-  async function checkSession(): Promise<void> {
+  async function checkSession(checkOptions?: { readonly appState?: string }): Promise<void> {
+    assertLive();
+    await ready;
     assertLive();
     if (now() - readSilent() < SILENT_COOLDOWN_MS) {
       throw new AuthError("invalid_request", "A silent session check already ran.");
     }
+    const url = await authorizationUrl({
+      prompt: "none",
+      ...(checkOptions?.appState !== undefined ? { appState: checkOptions.appState } : {}),
+    });
+    assertLive();
     writeSilent(now());
-    await begin({ prompt: "none" }, navigate);
+    navigate(url);
   }
 
   async function startLoginPopup(login: LoginOptions = {}): Promise<LoginResult> {
     assertLive();
+    if (login.signal?.aborted) throw new AuthError("access_denied", "Sign-in was cancelled.");
     await ready;
     assertLive();
+    if (login.signal?.aborted) throw new AuthError("access_denied", "Sign-in was cancelled.");
     const url = await authorizationUrl(login);
+    assertLive();
+    if (login.signal?.aborted) throw new AuthError("access_denied", "Sign-in was cancelled.");
     const open = options.openWindow ?? defaultOpen;
-    open(url);
-    return waitForPopup();
+    const opened = open(url) ?? null;
+    return waitForPopup(opened, login.signal);
   }
 
   async function authorizationUrl(login: LoginOptions): Promise<string> {
@@ -367,8 +394,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       throw new AuthError("invalid_request", "This issuer does not support the authorization code grant.");
     }
     const scope = login.scope ?? defaultScope;
-    const requested = login.resource !== undefined ? resolveResources(login.resource) : configuredResources;
-    const resources = scope.split(" ").includes("openid") && requested.length > 0 && !requested.includes(issuer) ? [...requested, issuer] : requested;
+    const resources = login.resource !== undefined ? resolveResources(login.resource) : configuredResources;
     assertScope(scope);
     if (login.appState !== undefined) assertAppState(login.appState, options.redirectUri);
     if (login.loginHint !== undefined && (login.loginHint.length === 0 || login.loginHint.length > 320)) {
@@ -474,13 +500,21 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const callback = await readCallback(raw);
     if (callback.error !== undefined) {
       const code = oauthCode(callback.error);
-      const pending = callback.state === undefined ? undefined : (await readTransactions()).find((item) => item.state === callback.state);
-      if (pending?.prompt === "none" && SILENT_ERRORS.has(code)) {
-        await deleteTransaction(pending.state);
-        publish(null);
-        return { snapshot, silent: true };
+      if (callback.state === undefined) {
+        throw new AuthError("invalid_state", "The sign-in state does not match a request from this client.");
       }
-      if (callback.state !== undefined) await deleteTransaction(callback.state);
+      const pending = await exclusive(() => takeTransaction(callback.state as string));
+      if (pending === null) {
+        throw new AuthError("invalid_state", "The sign-in state does not match a request from this client.");
+      }
+      if (callback.iss !== undefined && callback.iss !== issuer) {
+        throw new AuthError("invalid_request", "The sign-in redirect named a different issuer.");
+      }
+      if (pending.prompt === "none" && SILENT_ERRORS.has(code)) {
+        publish(null);
+        const appState = returnableAppState(pending.appState);
+        return { snapshot, silent: true, ...(appState !== undefined ? { appState } : {}) };
+      }
       const description = cleanDescription(callback.description);
       publish(code, description);
       throw new AuthError(code, "Sign-in was not completed.", description !== undefined ? { description } : {});
@@ -506,7 +540,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       transaction = completed.found;
       details = completed.echoed;
     } catch (error) {
-      publish(error instanceof AuthError ? error.code : "invalid_token");
+      publish(error instanceof AuthError ? error.code : "invalid_token", error instanceof AuthError ? error.description : undefined);
       throw error;
     }
     publish(null);
@@ -535,7 +569,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (request.resource !== undefined) assertResource(request.resource);
     if (request.scope !== undefined) assertScope(request.scope);
     return exclusive(async () => {
-      await ensureGrant(request.resource);
+      await ensureGrant(request.resource, request.forceRefresh === true);
       const audience = request.resource ?? session.resources[0] ?? issuer;
       const held = session.tokens.get(audience);
       if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
@@ -561,6 +595,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       const organization = organizationFromClaims(idClaims) ?? organizationFromClaims(accessClaims);
       return {
         accessToken: held.token,
+        tokenType: held.tokenType,
         accessClaims,
         idClaims,
         ...(idToken !== undefined ? { idToken } : {}),
@@ -580,6 +615,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function fetchApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    assertLive();
+    await ready;
     assertLive();
     const url = requestUrl(input);
     const resource = apiResourceFor(url);
@@ -613,11 +650,24 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   async function fetchUser() {
     assertLive();
+    await ready;
+    assertLive();
     const metadata = await loadMetadata();
     if (metadata.userinfoEndpoint === undefined) {
       throw new AuthError("userinfo_failed", "This issuer does not publish a userinfo endpoint.");
     }
-    const grant = await getGrant({ resource: metadata.issuer });
+    const userinfoOrigin = new URL(metadata.userinfoEndpoint).origin;
+    const grant = await exclusive(async () => {
+      const target = session.resources.includes(metadata.issuer) ? metadata.issuer : undefined;
+      await ensureGrant(target);
+      const audience = target ?? session.resources[0] ?? metadata.issuer;
+      const held = session.tokens.get(audience);
+      if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
+      if (!scopeCovers(held.scope, "openid")) {
+        throw new AuthError("insufficient_scope", "The access token does not include the requested scope.");
+      }
+      return asGrant(audience, [userinfoOrigin]);
+    });
     const response = await grant.fetch(metadata.userinfoEndpoint, { method: "GET" });
     if (response.status === 401) throw new AuthError("invalid_token", "The user info request was rejected.");
     if (response.status !== 200) throw new AuthError("userinfo_failed", "The user info request failed.");
@@ -633,7 +683,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   async function logout(logoutOptions: LogoutOptions = {}): Promise<void> {
     assertLive();
     await ready;
+    assertLive();
     if (logoutOptions.returnTo !== undefined) assertApplicationUrl(logoutOptions.returnTo, "returnTo");
+    generation += 1;
     const refreshToken = session.refreshToken;
     const heldInVault = session.refreshHeld === true;
     const idToken = session.idToken;
@@ -651,8 +703,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
     }
     await vault?.clear();
-    if (dpopChoice === true) {
+    if (options.dpop !== false) {
       dpopKeyPromise = null;
+      dpopChoice = undefined;
       await deleteDpopKey(options.clientId).catch(() => undefined);
     }
     if (metadata?.endSessionEndpoint !== undefined) {
@@ -667,7 +720,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
+    const rejectPopup = popupReject;
     popupCleanup?.();
+    rejectPopup?.(new AuthError("client_destroyed", "This client has been destroyed."));
     if (wake !== undefined && typeof document !== "undefined" && typeof window !== "undefined") {
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
@@ -679,6 +734,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function completeLogin(metadata: AuthorizationServerMetadata, transaction: Transaction, code: string): Promise<readonly Record<string, unknown>[] | undefined> {
+    const startGen = generation;
     const body = new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -689,21 +745,29 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     for (const resource of transaction.resources) body.append("resource", resource);
     session = { ...session, resources: transaction.resources, requestedScope: transaction.scope };
     const tokens = await requestToken(metadata, body);
+    if (destroyed || generation !== startGen) {
+      if (tokens.refreshHeld === true) void vault?.clear();
+      throw new AuthError("interaction_required", "Sign in again to continue.");
+    }
     const audiences = transaction.resources.length > 0 ? transaction.resources : [metadata.issuer];
     await acceptTokens(metadata, tokens, {
       audiences,
       requestedScope: transaction.scope,
       nonce: transaction.scope.split(" ").includes("openid") ? transaction.nonce : undefined,
       requireIdToken: transaction.scope.split(" ").includes("openid"),
+      generation: startGen,
       ...(transaction.maxAge !== undefined ? { maxAge: transaction.maxAge } : {}),
     });
     return tokens.authorization_details;
   }
 
   async function ensureGrant(resource: string | undefined, renew = false): Promise<void> {
+    const startGen = generation;
     const metadata = await loadMetadata();
+    if (destroyed || generation !== startGen) throw new AuthError("interaction_required", "Sign in again to continue.");
     // The value read before this lock can be stale. A shared cache returns the latest write.
-    await reconcile(metadata.issuer);
+    await reconcile(metadata);
+    if (destroyed || generation !== startGen) throw new AuthError("interaction_required", "Sign in again to continue.");
     if (resource !== undefined && !audienceAllowed(resource, metadata.issuer)) {
       throw new AuthError("invalid_target", "The access token is not for the requested resource.");
     }
@@ -711,8 +775,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const held = session.tokens.get(audience);
     if (!renew && held !== undefined && held.expiresAt - leewayMs > now()) return;
     if (!hasRefresh()) {
-      if (held !== undefined && held.expiresAt > now()) return;
-      throw new AuthError("interaction_required", "Sign in again to continue.");
+      if (!renew && held !== undefined && held.expiresAt > now()) return;
+      throw new AuthError(
+        "interaction_required",
+        renew ? "No refresh token is available to refresh this session." : "Sign in again to continue.",
+      );
     }
     const body = new URLSearchParams({
       grant_type: "refresh_token",
@@ -726,8 +793,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       // the next refresh presents the old token, receives invalid_grant, and the session is cleared then.
       tokens = await requestToken(metadata, body);
     } catch (error) {
+      if (destroyed || generation !== startGen) throw new AuthError("interaction_required", "Sign in again to continue.");
       if (error instanceof AuthError && CLEAR_REFRESH.has(error.code)) forgetSession(error.code);
       throw error;
+    }
+    if (destroyed || generation !== startGen) {
+      if (tokens.refreshHeld === true) void vault?.clear();
+      throw new AuthError("interaction_required", "Sign in again to continue.");
     }
     if (tokens.refresh_token === undefined && tokens.refreshHeld !== true) {
       forgetSession("invalid_grant");
@@ -737,6 +809,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       audiences: [audience],
       requestedScope: held?.scope ?? session.requestedScope,
       requireIdToken: false,
+      generation: startGen,
     });
   }
 
@@ -754,9 +827,16 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       readonly nonce?: string;
       readonly requireIdToken: boolean;
       readonly maxAge?: number;
+      readonly generation?: number;
     },
   ): Promise<void> {
-    const tokenType = assertTokenType(tokens.token_type, await useDpop(metadata));
+    const tokenType = assertTokenType(tokens.token_type, await useDpop(metadata), options.dpop === "required");
+    if (tokenType === "DPoP") {
+      const tokenJkt = dpopThumbprintFromToken(tokens.access_token);
+      if (tokenJkt !== undefined && tokenJkt !== (await publicKeyThumbprint(await dpopKey()))) {
+        throw new AuthError("token_bound", "The access token is bound to a different DPoP key.");
+      }
+    }
     const receivedAt = now();
     const expiresAt = typeof tokens.expires_in === "number" ? receivedAt + tokens.expires_in * 1000 : (expiresAtFromToken(tokens.access_token) ?? receivedAt);
     const existing = session.tokens.get(expected.audiences[0] ?? "");
@@ -796,6 +876,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       authTime = verified.authTime ?? authTime;
     } else if (expected.requireIdToken) {
       throw new AuthError("invalid_token", "The token response did not include an ID token.");
+    }
+    if (destroyed || (expected.generation !== undefined && generation !== expected.generation)) {
+      if (tokens.refreshHeld === true) void vault?.clear();
+      throw new AuthError("interaction_required", "Sign in again to continue.");
     }
     const next = new Map(session.tokens);
     const held: HeldToken = {
@@ -869,8 +953,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function restoreLocked(): Promise<void> {
+    const startGen = generation;
     const metadata = await loadMetadata();
+    if (destroyed || generation !== startGen) return;
     const stored = await tokenCache.read();
+    if (destroyed || generation !== startGen) return;
     if (stored === null) {
       session = emptySession();
       return;
@@ -882,13 +969,15 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (!fresh && hasRefresh()) {
       await ensureGrant(session.resources.length > 0 ? audience : undefined);
     }
+    if (destroyed || generation !== startGen) return;
     if (session.user === null && session.idToken !== undefined) {
       const verified = await verifyWithRotation(metadata, (keys) => verifyId(session.idToken as string, keys, metadata, undefined));
+      if (destroyed || generation !== startGen) return;
       session = { ...session, user: verified.user, ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}) };
     }
   }
 
-  async function reconcile(issuerUrl: string): Promise<void> {
+  async function reconcile(metadata: AuthorizationServerMetadata): Promise<void> {
     const stored = await tokenCache.read();
     if (stored === null) {
       if (hasRefresh() || session.tokens.size > 0) {
@@ -897,7 +986,20 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       }
       return;
     }
-    if (stored.refreshToken !== session.refreshToken || session.tokens.size === 0) adopt(stored, issuerUrl);
+    if (stored.refreshToken !== session.refreshToken || session.tokens.size === 0) {
+      const prevUser = session.user;
+      const prevAuthTime = session.authTime;
+      adopt(stored, metadata.issuer);
+      if (session.user === null && session.idToken !== undefined) {
+        const verified = await verifyWithRotation(metadata, (keys) => verifyId(session.idToken as string, keys, metadata, undefined));
+        if (prevUser !== null && !continuesSession(prevUser, prevAuthTime, verified)) {
+          session = { ...session, user: prevUser, ...(prevAuthTime !== undefined ? { authTime: prevAuthTime } : {}) };
+          throw new AuthError("invalid_token", "The refreshed ID token does not continue this session.");
+        }
+        session = { ...session, user: verified.user, ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}) };
+        publish(null);
+      }
+    }
   }
 
   function adopt(stored: StoredSession, issuerUrl: string): void {
@@ -918,12 +1020,14 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       });
     }
     const sameUser = session.user !== null && session.idToken !== undefined && session.idToken === stored.idToken;
+    const refreshHeld = stored.refreshToken === undefined && session.refreshHeld === true;
     session = {
       tokens,
       user: sameUser ? session.user : null,
       resources,
       requestedScope: stored.scope ?? session.requestedScope,
       ...(stored.refreshToken !== undefined ? { refreshToken: stored.refreshToken } : {}),
+      ...(refreshHeld ? { refreshHeld: true } : {}),
       ...(stored.idToken !== undefined ? { idToken: stored.idToken } : {}),
       ...(stored.authTime !== undefined ? { authTime: stored.authTime } : sameUser && session.authTime !== undefined ? { authTime: session.authTime } : {}),
     };
@@ -962,16 +1066,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     headers.set("authorization", `${scheme} ${token}`);
     const method = init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET");
     const metadata = await loadMetadata();
-    if (await useDpop(metadata)) {
-      headers.set("DPoP", await createDpopProof(await dpopKey(), { method, url, accessToken: token, nonce: nonceFor(url) }));
+    const attachDpop = scheme === "DPoP" && (await useDpop(metadata));
+    if (attachDpop) {
+      headers.set("DPoP", await createDpopProof(await dpopKey(), { method, url, accessToken: token, nonce: nonceFor(url), now: now() }));
     }
     let response = await fetchImpl(input, { ...init, headers, redirect: init?.redirect ?? "manual" });
     rememberNonce(url, response);
-    if ((await useDpop(metadata)) && (await nonceChallenge(response))) {
+    if (attachDpop && (await nonceChallenge(response))) {
       const nonce = response.headers.get("dpop-nonce");
       if (nonce !== null && nonce.length > 0) {
         nonces.set(new URL(url).origin, nonce);
-        headers.set("DPoP", await createDpopProof(await dpopKey(), { method, url, accessToken: token, nonce }));
+        headers.set("DPoP", await createDpopProof(await dpopKey(), { method, url, accessToken: token, nonce, now: now() }));
         response = await fetchImpl(input, { ...init, headers, redirect: init?.redirect ?? "manual" });
         rememberNonce(url, response);
       }
@@ -986,7 +1091,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     } catch {
       throw new AuthError("invalid_target", "The API URL is not absolute.");
     }
-    const allowed = new Set<string>([new URL(issuer).origin]);
+    const allowed = new Set<string>(audience === issuer ? [new URL(issuer).origin] : []);
     if (URL.canParse(audience)) allowed.add(new URL(audience).origin);
     for (const origin of allowedOrigins ?? []) {
       if (!URL.canParse(origin)) throw new AuthError("invalid_target", "allowedOrigins must be absolute URLs.");
@@ -1074,7 +1179,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const metadata = metadataPromise === null ? null : await loadMetadata();
     const dpop = metadata !== null && (await useDpop(metadata));
     if (dpop) {
-      headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce: nonceFor(url) }));
+      headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce: nonceFor(url), now: now() }));
     }
     const vaultKind = vault !== null && metadata !== null && (url === metadata.tokenEndpoint || url === metadata.revocationEndpoint) ? (url === metadata.tokenEndpoint ? "token" : "revoke") : null;
     if (vault !== null && metadata !== null && vaultKind !== null) {
@@ -1100,7 +1205,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
         const nonce = posted.response.headers.get("dpop-nonce");
         if (nonce !== null && nonce.length > 0) {
           nonces.set(new URL(url).origin, nonce);
-          headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce }));
+          headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce, now: now() }));
           posted = await once();
           rememberNonce(url, posted.response);
         }
@@ -1113,7 +1218,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       const nonce = response.headers.get("dpop-nonce");
       if (nonce !== null && nonce.length > 0) {
         nonces.set(new URL(url).origin, nonce);
-        headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce }));
+        headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce, now: now() }));
         response = await request(url, { method: "POST", headers, body });
         rememberNonce(url, response);
       }
@@ -1133,7 +1238,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (options.dpop === false) return false;
     if (dpopChoice !== undefined) return dpopChoice;
     const advertised = metadata.dpopSigningAlgs.includes("ES256");
-    const wanted = options.dpop === true || (options.dpop === undefined && advertised && globalThis.crypto?.subtle !== undefined);
+    if (options.dpop === "required" && metadata.dpopSigningAlgs.length > 0 && !advertised) {
+      throw new AuthError("unsupported_alg", "This issuer does not advertise ES256 for DPoP.");
+    }
+    const explicit = options.dpop === true || options.dpop === "required";
+    const wanted = explicit || (options.dpop === undefined && advertised && globalThis.crypto?.subtle !== undefined);
     if (!wanted) {
       dpopChoice = false;
       return false;
@@ -1143,14 +1252,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       dpopChoice = true;
       return true;
     } catch (error) {
-      if (options.dpop === true) throw new AuthError("unsupported_alg", "This browser cannot create a DPoP key.", { cause: error });
+      if (explicit) throw new AuthError("unsupported_alg", "This browser cannot create a DPoP key.", { cause: error });
       dpopChoice = false;
       return false;
     }
   }
 
   function dpopKey(): Promise<CryptoKeyPair> {
-    dpopKeyPromise ??= loadOrCreateDpopKey(options.clientId);
+    dpopKeyPromise ??= loadOrCreateDpopKey(options.clientId).catch((error: unknown) => {
+      dpopKeyPromise = null;
+      throw error;
+    });
     return dpopKeyPromise;
   }
 
@@ -1173,6 +1285,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   function forgetSession(code: string | null): void {
+    generation += 1;
     session = emptySession();
     void tokenCache.clear();
     void vault?.clear();
@@ -1267,26 +1380,69 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     }
   }
 
-  function waitForPopup(): Promise<LoginResult> {
+  function waitForPopup(opened: { readonly closed: boolean; close(): void } | null, signal: AbortSignal | undefined): Promise<LoginResult> {
     const target = options.messageTarget ?? globalThis.window;
     if (target === undefined) {
       return Promise.reject(new AuthError("invalid_request", "Provide messageTarget to finish a popup sign-in outside a browser."));
     }
+    const prevReject = popupReject;
+    popupCleanup?.();
+    prevReject?.(new AuthError("interaction_required", "Sign-in was superseded."));
     const origin = new URL(options.redirectUri).origin;
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const failWith = (error: AuthError): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
       const onMessage = (event: Event): void => {
         if (!(event instanceof MessageEvent) || event.origin !== origin) return;
+        if (opened !== null && event.source !== opened) return;
         const data: unknown = event.data;
         if (!isRecord(data) || data["type"] !== "authorization_response" || typeof data["url"] !== "string") return;
+        settled = true;
         cleanup();
         finishLogin(data["url"]).then(resolve, reject);
       };
+      const onAbort = (): void => {
+        if (opened !== null) {
+          try {
+            opened.close();
+          } catch {
+            // Cross-origin window references may deny close in strict environments.
+          }
+        }
+        failWith(new AuthError("access_denied", "Sign-in was cancelled."));
+      };
+      const timeoutTimer = setTimeout(() => {
+        failWith(new AuthError("interaction_required", "The sign-in window timed out."));
+      }, popupTimeoutMs);
+      (timeoutTimer as { unref?: () => void }).unref?.();
+      const closeTimer =
+        opened !== null && "closed" in opened
+          ? setInterval(() => {
+              try {
+                if (opened.closed) failWith(new AuthError("access_denied", "The sign-in window was closed."));
+              } catch {
+                // Ignore COOP read errors on closed property.
+              }
+            }, 500)
+          : undefined;
+      (closeTimer as { unref?: () => void } | undefined)?.unref?.();
       const cleanup = (): void => {
         target.removeEventListener("message", onMessage);
+        signal?.removeEventListener("abort", onAbort);
+        clearTimeout(timeoutTimer);
+        if (closeTimer !== undefined) clearInterval(closeTimer);
         if (popupCleanup === cleanup) popupCleanup = undefined;
+        if (popupReject === failWith) popupReject = undefined;
       };
       popupCleanup = cleanup;
+      popupReject = failWith;
       target.addEventListener("message", onMessage);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -1298,6 +1454,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       channel.addEventListener("message", (event: MessageEvent<unknown>) => {
         if (destroyed) return;
         if (!isRecord(event.data) || event.data["type"] !== "logout") return;
+        if (options.dpop !== false) {
+          dpopKeyPromise = null;
+          dpopChoice = undefined;
+          clearDpopMemoryCache(options.clientId);
+        }
         if (session.tokens.size === 0 && !hasRefresh()) return;
         forgetSession(null);
       });
@@ -1334,19 +1495,20 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     } catch (error) {
       throw new AuthError("invalid_request", "The callback URL is not absolute.", { cause: error });
     }
-    if (url.hash.includes("access_token") || url.hash.includes("id_token")) {
+    if (/(?:^|[#?&])(?:access_token|id_token)=/.test(url.hash)) {
       throw new AuthError("implicit_grant_disabled", "This client only accepts an authorization code.");
     }
     const response = responseToken(url);
     if (response !== undefined) {
       const metadata = await loadMetadata();
+      const jarmAlgs = metadata.authorizationSigningAlgs.length > 0 ? metadata.authorizationSigningAlgs : metadata.idTokenSigningAlgs;
       return verifyWithRotation(metadata, (keys) =>
         verifyAuthorizationResponse(response, keys, {
           issuer: metadata.issuer,
           clientId: options.clientId,
           now: new Date(now()),
           clockSkewSeconds,
-          algorithms: algorithmsFor(metadata.idTokenSigningAlgs),
+          algorithms: algorithmsFor(jarmAlgs),
         }),
       );
     }
@@ -1375,12 +1537,13 @@ function heldFromStored(item: StoredAccessToken): HeldToken {
   };
 }
 
-function assertTokenType(value: string, dpop: boolean): "Bearer" | "DPoP" {
+function assertTokenType(value: string, dpop: boolean, required = false): "Bearer" | "DPoP" {
   const type = value.toLowerCase();
   if (type === "dpop") {
     if (!dpop) throw new AuthError("token_bound", "This client only accepts bearer tokens.");
     return "DPoP";
   }
+  if (required) throw new AuthError("token_bound", "This client requires DPoP-bound tokens.");
   if (type !== "bearer") throw new AuthError("token_bound", "This client only accepts bearer tokens.");
   return "Bearer";
 }
@@ -1398,11 +1561,12 @@ function defaultNavigate(url: string): void {
   globalThis.window.location.assign(url);
 }
 
-function defaultOpen(url: string): void {
+function defaultOpen(url: string): Window | null {
   const opened = globalThis.window?.open(url, "verifyx-login", "popup=yes");
   if (opened === null || opened === undefined) {
     throw new AuthError("invalid_request", "The browser blocked the sign-in window.");
   }
+  return opened;
 }
 
 function defaultTransactionStorage(): TransactionStorage {
@@ -1619,6 +1783,14 @@ function seconds(value: number | undefined, fallback: number, max: number, label
   if (value === undefined) return fallback;
   if (!Number.isInteger(value) || value < 0 || value > max) {
     throw new AuthError("invalid_request", `${label} must be an integer from 0 to ${max}.`);
+  }
+  return value;
+}
+
+function popupTimeout(value: number | undefined): number {
+  if (value === undefined) return 300_000;
+  if (!Number.isInteger(value) || value < 1_000 || value > 900_000) {
+    throw new AuthError("invalid_request", "popupTimeoutMs must be an integer from 1000 to 900000.");
   }
   return value;
 }

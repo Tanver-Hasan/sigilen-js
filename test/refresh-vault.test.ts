@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { emptyVaultState, handleVaultMessage, refreshVaultWorkerSource, type VaultState } from "../src/refresh-vault.js";
+import { createRefreshVault, emptyVaultState, handleVaultMessage, refreshVaultWorkerSource, type VaultState } from "../src/refresh-vault.js";
 
 const ISSUER = "https://acme.verifyx.example";
 
@@ -103,5 +103,32 @@ describe("refresh vault", () => {
     assert.equal(failed.reply.body?.["refresh_token"], undefined);
     const cleared = await handleVaultMessage({ ...state }, { type: "clear" }, fetch);
     assert.equal(cleared.state.refreshToken, null);
+  });
+
+  it("uses the injected fetch when worker mode is disabled", async () => {
+    let calls = 0;
+    const vault = createRefreshVault(
+      async () => {
+        calls += 1;
+        return Response.json({ access_token: "access", token_type: "Bearer", refresh_token: "rt-1" });
+      },
+      false,
+    );
+    await vault.init(ISSUER, `${ISSUER}/token`, `${ISSUER}/revoke`);
+    const reply = await vault.exchange(`${ISSUER}/token`, {}, "grant_type=authorization_code&code=abc", 1000, "token");
+    assert.equal(calls, 1);
+    assert.equal(reply.refreshHeld, true);
+    assert.equal(reply.body?.["refresh_token"], undefined);
+  });
+
+  it("clears a prior refresh token when an authorization_code exchange omits refresh_token", async () => {
+    const state: VaultState = { origin: ISSUER, tokenPath: "/token", revokePath: "/revoke", refreshToken: "rt-old" };
+    const result = await handleVaultMessage(
+      state,
+      { type: "fetch", url: `${ISSUER}/token`, headers: {}, body: "grant_type=authorization_code&code=abc", timeoutMs: 1000, kind: "token" },
+      async () => Response.json({ access_token: "access", token_type: "Bearer" }),
+    );
+    assert.equal(result.state.refreshToken, null);
+    assert.equal(result.reply.refreshHeld, false);
   });
 });

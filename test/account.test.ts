@@ -11,9 +11,10 @@ import {
   type StepUpChallenge,
 } from "../src/account.js";
 import { createAuthClient } from "../src/client.js";
+import { loadOrCreateDpopKey } from "../src/dpop.js";
 import { AuthError } from "../src/errors.js";
 import { memoryTokenCache } from "../src/storage.js";
-import { discoveryDocument, ISSUER, jsonResponse, REDIRECT } from "./issuer.js";
+import { createSigningKeys, discoveryDocument, ISSUER, jsonResponse, REDIRECT, signAccessToken, signIdToken } from "./issuer.js";
 
 const NOW = 1_700_000_000_000;
 const AUDIENCE = `${ISSUER}/me/`;
@@ -267,6 +268,127 @@ describe("my account", () => {
     }, 403)));
     await assert.rejects(foreign.startPasskey(), (error: unknown) => error instanceof AuthError && error.hostedUrl === undefined);
   });
+
+  it("wraps passkeyEndpoints network errors as AuthError network_error", async () => {
+    const account = createAccount({
+      ...deps(async () => jsonResponse({})),
+      fetch: async () => {
+        throw new Error("offline");
+      },
+    });
+    await assert.rejects(account.passkeyEndpoints(), (error: unknown) => error instanceof AuthError && error.code === "network_error");
+  });
+
+  it("C-51 fails client.account calls with client_destroyed after destroy()", async () => {
+    const client = createAuthClient({
+      issuer: ISSUER,
+      clientId: "tracker",
+      redirectUri: REDIRECT,
+      navigate: () => {},
+      refreshOnWake: false,
+      fetch: async () => jsonResponse(discoveryDocument()),
+    });
+    await client.whenReady();
+    client.destroy();
+    assert.throws(() => client.account.hostedUrl("profile"), (error: unknown) => error instanceof AuthError && error.code === "client_destroyed");
+    await assert.rejects(client.account.getProfile(), (error: unknown) => error instanceof AuthError && error.code === "client_destroyed");
+  });
+
+  it("C-84 broadcasts logout to other tabs and removes the DPoP key on password change", async () => {
+    const keys = await createSigningKeys();
+    const initialPair = await loadOrCreateDpopKey("tracker-c84");
+    const makeCache = async () => {
+      const cache = memoryTokenCache();
+      const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600, audience: `${ISSUER}/me/`, clientId: "tracker-c84" });
+      const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: "n-1", accessToken: access, audience: "tracker-c84" });
+      await cache.write({
+        refreshToken: "rt-1",
+        idToken: id,
+        resources: [`${ISSUER}/me/`],
+        tokens: [{ audience: `${ISSUER}/me/`, token: access, scope: "openid account:authenticators:manage", expiresAt: NOW + 3_600_000 }],
+      });
+      return cache;
+    };
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/openid-configuration")) return jsonResponse(discoveryDocument());
+      if (url.endsWith("/.well-known/jwks.json")) return jsonResponse({ keys: [keys.jwk] });
+      if (url.endsWith("/me/v1/password")) return jsonResponse({ changed: true });
+      return new Response(null, { status: 404 });
+    };
+    const first = createAuthClient({
+      issuer: ISSUER,
+      clientId: "tracker-c84",
+      redirectUri: REDIRECT,
+      resource: `${ISSUER}/me/`,
+      scope: "openid account:authenticators:manage",
+      tokenCache: await makeCache(),
+      now: () => NOW,
+      refreshOnWake: false,
+      navigate: () => {},
+      fetch: fetchImpl,
+    });
+    const second = createAuthClient({
+      issuer: ISSUER,
+      clientId: "tracker-c84",
+      redirectUri: REDIRECT,
+      resource: `${ISSUER}/me/`,
+      scope: "openid account:authenticators:manage",
+      tokenCache: await makeCache(),
+      now: () => NOW,
+      refreshOnWake: false,
+      navigate: () => {},
+      fetch: fetchImpl,
+    });
+    await Promise.all([first.whenReady(), second.whenReady()]);
+    assert.equal(second.getSnapshot().status, "authenticated");
+    await first.account.changePassword("old-pass", "new-pass");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(first.getSnapshot().status, "anonymous");
+    assert.equal(second.getSnapshot().status, "anonymous");
+    const nextPair = await loadOrCreateDpopKey("tracker-c84");
+    assert.notEqual(nextPair.privateKey, initialPair.privateKey);
+    first.destroy();
+    second.destroy();
+  });
+
+  it("refreshes once and retries once when /me/v1 returns 401 without step-up", async () => {
+    let calls = 0;
+    const grants: boolean[] = [];
+    const api = createAccount({
+      issuer: ISSUER,
+      clientId: "tracker",
+      redirectUri: REDIRECT,
+      navigate: () => {},
+      sessionEnded: () => {},
+      stepUp: async () => {
+        throw new Error("step-up should not run for plain 401");
+      },
+      async getGrant(request) {
+        grants.push(request.forceRefresh === true);
+        return {
+          audience: String(request.resource),
+          scope: request.scope ?? "",
+          expiresAt: NOW + 3_600_000,
+          accessToken: async () => (request.forceRefresh ? "access-2" : "access-1"),
+          fetch: async () => {
+            calls += 1;
+            if (calls === 1) {
+              return new Response(JSON.stringify({ error: "invalid_token" }), {
+                status: 401,
+                headers: { "www-authenticate": 'Bearer error="invalid_token"' },
+              });
+            }
+            return jsonResponse({ sub: "user-1", username: "ada", updated_at: null, attributes: [] });
+          },
+        };
+      },
+    });
+    const profile = await api.getProfile();
+    assert.equal(profile.sub, "user-1");
+    assert.deepEqual(grants, [false, true]);
+    assert.equal(calls, 2);
+  });
 });
 
 function deps(
@@ -295,5 +417,16 @@ describe("step-up challenge", () => {
   it("ignores a token 401 that is not a step-up", () => {
     const response = new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } });
     assert.equal(stepUpChallenge(response), null);
+  });
+
+  it("ignores non-Bearer/DPoP schemes and parses Bearer and DPoP step-up challenges", () => {
+    const basic = new Response(null, { status: 401, headers: { "www-authenticate": 'Basic error="insufficient_user_authentication"' } });
+    assert.equal(stepUpChallenge(basic), null);
+
+    const bearer = new Response(null, {
+      status: 401,
+      headers: { "www-authenticate": 'Bearer error="insufficient_user_authentication", acr_values="aal2", max_age=300' },
+    });
+    assert.deepEqual(stepUpChallenge(bearer), { acrValues: "aal2", maxAge: 300 });
   });
 });

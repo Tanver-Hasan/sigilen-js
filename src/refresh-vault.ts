@@ -43,8 +43,8 @@ export function emptyVaultState(): VaultState {
   return { origin: null, tokenPath: null, revokePath: null, refreshToken: null };
 }
 
-export function createRefreshVault(fetchImpl: typeof fetch): RefreshVault {
-  if (typeof document !== "undefined" && typeof Worker === "function") {
+export function createRefreshVault(fetchImpl: typeof fetch, useWorker = true): RefreshVault {
+  if (useWorker && typeof document !== "undefined" && typeof Worker === "function") {
     try {
       return workerVault();
     } catch {
@@ -166,7 +166,7 @@ export async function handleVaultMessage(
     next = { ...next, refreshToken: issued };
   } else if (message.kind === "revoke" && response.ok) {
     next = { ...next, refreshToken: null };
-  } else if (message.kind === "token" && grant === "refresh_token" && errorCode === null && response.ok) {
+  } else if (message.kind === "token" && (grant === "refresh_token" || grant === "authorization_code") && errorCode === null && response.ok) {
     next = { ...next, refreshToken: null };
   }
   delete json["refresh_token"];
@@ -209,21 +209,44 @@ function localVault(fetchImpl: typeof fetch): RefreshVault {
 }
 
 function workerVault(): RefreshVault {
-  const worker = new Worker(URL.createObjectURL(new Blob([refreshVaultWorkerSource()], { type: "text/javascript" })));
-  const send = (message: VaultMessage): Promise<VaultReply> =>
-    new Promise((resolve, reject) => {
+  const blobUrl = URL.createObjectURL(new Blob([refreshVaultWorkerSource()], { type: "text/javascript" }));
+  let worker: Worker;
+  try {
+    worker = new Worker(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+  let broken = false;
+  const pending = new Set<(error: Error) => void>();
+  worker.addEventListener("error", () => {
+    broken = true;
+    const failure = new Error("The refresh vault worker failed.");
+    for (const fail of pending) fail(failure);
+    pending.clear();
+  });
+  const send = (message: VaultMessage): Promise<VaultReply> => {
+    if (broken) return Promise.reject(new Error("The refresh vault worker failed."));
+    return new Promise((resolve, reject) => {
       const channel = new MessageChannel();
-      const timer = setTimeout(() => {
+      const fail = (error: Error): void => {
+        clearTimeout(timer);
         channel.port1.close();
-        reject(new Error("The refresh vault did not answer."));
+        pending.delete(fail);
+        reject(error);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error("The refresh vault did not answer."));
       }, 15_000);
+      pending.add(fail);
       channel.port1.onmessage = (event: MessageEvent<VaultReply>) => {
         clearTimeout(timer);
         channel.port1.close();
+        pending.delete(fail);
         resolve(event.data);
       };
       worker.postMessage(message, [channel.port2]);
     });
+  };
   return {
     init: (origin, tokenPath, revokePath) => send({ type: "init", origin, tokenPath, revokePath }),
     exchange: (url, headers, body, timeoutMs, kind) => send({ type: "fetch", url, headers, body, timeoutMs, kind }),
@@ -231,6 +254,10 @@ function workerVault(): RefreshVault {
       await send({ type: "clear" });
     },
     terminate() {
+      broken = true;
+      const failure = new Error("The refresh vault was terminated.");
+      for (const fail of pending) fail(failure);
+      pending.clear();
       worker.terminate();
     },
   };

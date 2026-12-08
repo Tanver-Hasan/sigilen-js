@@ -12,6 +12,7 @@ export interface AuthorizationServerMetadata {
   readonly codeChallengeMethods: readonly string[];
   readonly grantTypes: readonly string[];
   readonly idTokenSigningAlgs: readonly string[];
+  readonly authorizationSigningAlgs: readonly string[];
   readonly dpopSigningAlgs: readonly string[];
   readonly issParameterSupported: boolean;
   readonly requirePushedAuthorizationRequests: boolean;
@@ -47,6 +48,7 @@ export function parseMetadata(body: unknown, expectedIssuer: string): Authorizat
     codeChallengeMethods: stringList(body["code_challenge_methods_supported"]),
     grantTypes: stringList(body["grant_types_supported"]),
     idTokenSigningAlgs: stringList(body["id_token_signing_alg_values_supported"]),
+    authorizationSigningAlgs: stringList(body["authorization_signing_alg_values_supported"]),
     dpopSigningAlgs: stringList(body["dpop_signing_alg_values_supported"]),
     issParameterSupported: body["authorization_response_iss_parameter_supported"] === true,
     requirePushedAuthorizationRequests: body["require_pushed_authorization_requests"] === true,

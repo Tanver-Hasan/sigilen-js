@@ -4,277 +4,759 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
     <title>The winter edit · Marlow</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <a class="skip-link" href="#content">Skip to content</a>
+
     <header class="top-bar">
       <div class="bar-inner">
-        <a class="mark" href="#shop">Marlow</a>
-        <nav aria-label="Shop">
+        <div class="bar-brand">
+          <button
+            id="drawer-open"
+            class="icon-btn mobile-only"
+            type="button"
+            aria-label="Menu"
+            aria-expanded="false"
+            aria-controls="mobile-drawer"
+          >
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <a class="mark" href="#shop" data-view="shop">Marlow</a>
+        </div>
+
+        <nav class="desktop-nav" aria-label="Primary">
           <a href="#shop" data-view="shop" aria-current="page">Shop</a>
           <a href="#orders" data-view="orders">Orders <span id="bag-count" class="count" hidden>0</span></a>
-          <a href="#account" data-view="account">Account</a>
+          <a href="#account" data-view="account">Account <span id="auth-dot" class="status-dot" data-state="anonymous" aria-hidden="true"></span></a>
         </nav>
+
         <div class="bar-actions">
-          <a id="who" class="who" href="#account" hidden>
+          <button id="tenant-pill" class="pill-btn desktop-only" type="button" aria-haspopup="dialog">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="tenant-pill-label">Tenant setup</span>
+          </button>
+
+          <button id="theme-toggle" class="icon-btn desktop-only" type="button" aria-label="Theme: Auto" title="Switch color theme">
+            <span id="theme-icon" aria-hidden="true">◐</span>
+          </button>
+
+          <span id="session-checking" class="checking-pill" hidden>Checking session…</span>
+
+          <a id="who" class="who" href="#account" data-view="account" hidden>
             <span id="who-avatar" class="avatar avatar-sm" aria-hidden="true"></span>
-            <span id="who-name"></span>
+            <span id="who-name" class="desktop-only"></span>
           </a>
-          <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
-          <button id="sign-in-bar" type="submit" form="setup">Sign in</button>
+
+          <button id="sign-out" class="quiet desktop-only" type="button" hidden>Sign out</button>
+          <button id="sign-in-bar" type="button" data-action="sign-in">Sign in</button>
         </div>
       </div>
     </header>
-    <main class="frame">
-      <p id="form-error" class="alert" role="alert" tabindex="-1" hidden></p>
-      <p class="kicker">Home goods</p>
-      <h1 id="content" tabindex="-1">The winter edit</h1>
 
+    <!-- Mobile Navigation Drawer (scroll-snap + top-layer modal dialog) -->
+    <dialog class="Drawer" id="mobile-drawer" aria-label="Navigation menu">
+      <div class="Drawer-scroller">
+        <nav class="Drawer-sheet" aria-label="Mobile navigation">
+          <div class="drawer-head">
+            <span class="mark">Marlow</span>
+            <button id="drawer-close" class="icon-btn" type="button" aria-label="Close menu" autofocus>
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+          <ul class="drawer-links" role="list">
+            <li><a href="#shop" data-view="shop" aria-current="page">Shop catalog</a></li>
+            <li><a href="#orders" data-view="orders">Orders &amp; bag <span id="drawer-bag-count" class="count" hidden>0</span></a></li>
+            <li><a href="#account" data-view="account">Account &amp; tokens</a></li>
+          </ul>
+          <div class="drawer-footer">
+            <button id="drawer-tenant-btn" class="quiet full-width" type="button">Tenant setup</button>
+            <button id="drawer-theme-btn" class="quiet full-width" type="button">Theme: Auto</button>
+            <button id="drawer-auth-btn" class="full-width" type="button" data-action="sign-in">Sign in</button>
+            <button id="drawer-sign-out" class="quiet full-width" type="button" hidden>Sign out</button>
+          </div>
+        </nav>
+      </div>
+    </dialog>
+
+    <main class="frame">
+      <div id="global-alert" class="alert" role="alert" tabindex="-1" hidden>
+        <div class="alert-copy">
+          <strong id="global-alert-title">Attention</strong>
+          <p id="global-alert-body"></p>
+        </div>
+        <div class="alert-actions">
+          <button id="alert-action" class="quiet small-btn" type="button" hidden></button>
+          <button id="alert-dismiss" class="quiet small-btn" type="button" aria-label="Dismiss alert">Dismiss</button>
+        </div>
+      </div>
+
+      <div id="sso-sync-banner" class="banner" role="status" hidden>
+        <span id="sso-sync-text">A VerifyX session is active in another tab.</span>
+        <button id="sso-resume-btn" class="small-btn" type="button">Resume session</button>
+      </div>
+
+      <div class="page-head">
+        <div>
+          <p class="kicker">Home goods · VerifyX OAuth 2.1 Sample</p>
+          <h1 id="content" tabindex="-1">The winter edit</h1>
+        </div>
+        <div id="connection-badge" class="connection-badge" hidden>
+          <span class="pill-dot" data-ready="false" aria-hidden="true"></span>
+          <span id="connection-summary">No tenant configured</span>
+          <button id="badge-setup-btn" class="link-btn" type="button">Configure</button>
+        </div>
+      </div>
+
+      <!-- SHOP VIEW -->
       <section id="shop">
-        <p class="lede">Three pieces for the table and the sofa.</p>
+        <div class="shop-toolbar">
+          <p class="lede">Quiet objects for the table and living room. Browse freely; sign in to check out or inspect tokens.</p>
+          <div class="filter-pills" role="group" aria-label="Filter catalog by room">
+            <button class="filter-pill" type="button" data-filter="all" aria-pressed="true">All (6)</button>
+            <button class="filter-pill" type="button" data-filter="table" aria-pressed="false">Table</button>
+            <button class="filter-pill" type="button" data-filter="living" aria-pressed="false">Living</button>
+            <button class="filter-pill" type="button" data-filter="textiles" aria-pressed="false">Textiles</button>
+          </div>
+        </div>
+
         <div class="catalog">
           <div class="catalog-grid">
-          <article class="product">
-            <div class="stage piece-clay" aria-hidden="true">
-              <svg class="piece" viewBox="0 0 160 180">
-                <ellipse class="ground" cx="78" cy="164" rx="42" ry="7" />
-                <path fill="currentColor" d="M48 64c-14 8-22 26-18 46 4 18 16 30 36 30h8c20 0 32-12 36-30 4-20-4-38-18-46-8 10-16 14-22 14s-14-4-22-14z" />
-                <path fill="currentColor" d="M60 40h28c5 0 8 4 8 9v18H52V49c0-5 3-9 8-9z" />
-                <ellipse cx="74" cy="40" rx="20" ry="7" fill="currentColor" />
-                <path fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" d="M112 74c16 2 24 16 20 32-4 14-16 22-30 18" />
-                <g class="speck">
-                  <circle cx="66" cy="104" r="2" />
-                  <circle cx="86" cy="118" r="1.6" />
-                  <circle cx="72" cy="130" r="2.1" />
-                </g>
-              </svg>
-            </div>
-            <h2>Stoneware jug</h2>
-            <p>Holds a litre. Speckled clay, one handle.</p>
-            <div class="buy">
-              <p class="price">$48</p>
-              <button class="add" type="button" data-sku="jug" data-name="Stoneware jug" data-price="$48">Add to bag<span class="visually-hidden">, stoneware jug</span></button>
-            </div>
-          </article>
-          <article class="product">
-            <div class="stage piece-sage" aria-hidden="true">
-              <svg class="piece" viewBox="0 0 160 180">
-                <ellipse class="ground" cx="80" cy="158" rx="48" ry="7" />
-                <path fill="currentColor" d="M32 62h98l10 48-108 14z" />
-                <path class="cloth" d="M26 108h112l-10 40H38z" />
-                <path class="seam" d="M46 126h74" />
-              </svg>
-            </div>
-            <h2>Linen throw</h2>
-            <p>Washed flax in oat, for the end of the bed.</p>
-            <div class="buy">
-              <p class="price">$96</p>
-              <button class="add" type="button" data-sku="throw" data-name="Linen throw" data-price="$96">Add to bag<span class="visually-hidden">, linen throw</span></button>
-            </div>
-          </article>
-          <article class="product">
-            <div class="stage piece-sand" aria-hidden="true">
-              <svg class="piece" viewBox="0 0 160 180">
-                <ellipse class="ground" cx="80" cy="148" rx="52" ry="7" />
-                <ellipse cx="80" cy="104" rx="60" ry="28" fill="currentColor" />
-                <ellipse class="well" cx="80" cy="98" rx="46" ry="16" />
-                <ellipse class="grain" cx="80" cy="98" rx="28" ry="7" />
-              </svg>
-            </div>
-            <h2>Oak tray</h2>
-            <p>Small, for keys in the hall.</p>
-            <div class="buy">
-              <p class="price">$64</p>
-              <button class="add" type="button" data-sku="tray" data-name="Oak tray" data-price="$64">Add to bag<span class="visually-hidden">, oak tray</span></button>
-            </div>
-          </article>
+            <article class="product" data-category="table">
+              <div class="stage piece-clay" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="78" cy="164" rx="42" ry="7" />
+                  <path fill="currentColor" d="M48 64c-14 8-22 26-18 46 4 18 16 30 36 30h8c20 0 32-12 36-30 4-20-4-38-18-46-8 10-16 14-22 14s-14-4-22-14z" />
+                  <path fill="currentColor" d="M60 40h28c5 0 8 4 8 9v18H52V49c0-5 3-9 8-9z" />
+                  <ellipse cx="74" cy="40" rx="20" ry="7" fill="currentColor" />
+                  <path fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" d="M112 74c16 2 24 16 20 32-4 14-16 22-30 18" />
+                  <g class="speck">
+                    <circle cx="66" cy="104" r="2" />
+                    <circle cx="86" cy="118" r="1.6" />
+                    <circle cx="72" cy="130" r="2.1" />
+                  </g>
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Table</span>
+                <h2>Stoneware jug</h2>
+              </div>
+              <p>Holds a litre. Speckled clay with a hand-pulled handle.</p>
+              <div class="buy">
+                <p class="price">$48</p>
+                <button class="add" type="button" data-sku="jug" data-name="Stoneware jug" data-price="48">Add to bag<span class="visually-hidden">, stoneware jug</span></button>
+              </div>
+            </article>
+
+            <article class="product" data-category="textiles">
+              <div class="stage piece-sage" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="80" cy="158" rx="48" ry="7" />
+                  <path fill="currentColor" d="M32 62h98l10 48-108 14z" />
+                  <path class="cloth" d="M26 108h112l-10 40H38z" />
+                  <path class="seam" d="M46 126h74" />
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Textiles</span>
+                <h2>Linen throw</h2>
+              </div>
+              <p>Washed Belgian flax in sage oat, for the foot of the bed.</p>
+              <div class="buy">
+                <p class="price">$96</p>
+                <button class="add" type="button" data-sku="throw" data-name="Linen throw" data-price="96">Add to bag<span class="visually-hidden">, linen throw</span></button>
+              </div>
+            </article>
+
+            <article class="product" data-category="living">
+              <div class="stage piece-sand" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="80" cy="148" rx="52" ry="7" />
+                  <ellipse cx="80" cy="104" rx="60" ry="28" fill="currentColor" />
+                  <ellipse class="well" cx="80" cy="98" rx="46" ry="16" />
+                  <ellipse class="grain" cx="80" cy="98" rx="28" ry="7" />
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Living</span>
+                <h2>Oak tray</h2>
+              </div>
+              <p>Turned white oak dish for keys and pocket change in the hall.</p>
+              <div class="buy">
+                <p class="price">$64</p>
+                <button class="add" type="button" data-sku="tray" data-name="Oak tray" data-price="64">Add to bag<span class="visually-hidden">, oak tray</span></button>
+              </div>
+            </article>
+
+            <article class="product" data-category="living">
+              <div class="stage piece-brass" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="80" cy="160" rx="38" ry="6" />
+                  <rect x="74" y="42" width="12" height="24" rx="3" fill="var(--sheet)" opacity="0.85" />
+                  <path fill="currentColor" d="M70 64h20l6 82H64z" />
+                  <ellipse cx="80" cy="148" rx="32" ry="9" fill="currentColor" />
+                  <ellipse class="well" cx="80" cy="64" rx="16" ry="5" />
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Living</span>
+                <h2>Brass taper holder</h2>
+              </div>
+              <p>Unlacquered spun brass that deepens to a warm bronze patina.</p>
+              <div class="buy">
+                <p class="price">$42</p>
+                <button class="add" type="button" data-sku="brass" data-name="Brass taper holder" data-price="42">Add to bag<span class="visually-hidden">, brass taper holder</span></button>
+              </div>
+            </article>
+
+            <article class="product" data-category="table">
+              <div class="stage piece-slate" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="80" cy="162" rx="36" ry="6" />
+                  <path fill="currentColor" d="M62 44h36l-4 32 14 70a10 10 0 0 1-10 12H62a10 10 0 0 1-10-12l14-70z" />
+                  <path class="seam" d="M62 96v46M74 92v52M86 92v52M98 96v46" />
+                  <ellipse class="well" cx="80" cy="44" rx="18" ry="5" />
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Table</span>
+                <h2>Ribbed glass carafe</h2>
+              </div>
+              <p>Mouth-blown borosilicate water carafe with fine vertical fluting.</p>
+              <div class="buy">
+                <p class="price">$54</p>
+                <button class="add" type="button" data-sku="carafe" data-name="Ribbed glass carafe" data-price="54">Add to bag<span class="visually-hidden">, ribbed glass carafe</span></button>
+              </div>
+            </article>
+
+            <article class="product" data-category="textiles">
+              <div class="stage piece-plum" aria-hidden="true">
+                <svg class="piece" viewBox="0 0 160 180">
+                  <ellipse class="ground" cx="80" cy="156" rx="46" ry="7" />
+                  <path fill="currentColor" d="M36 58q44-10 88 0 10 42 0 84-44 10-88 0-10-42 0-84z" />
+                  <path class="seam" d="M48 70q32-6 64 0M48 130q32 6 64 0" />
+                </svg>
+              </div>
+              <div class="product-meta">
+                <span class="tag">Textiles</span>
+                <h2>Merino cushion</h2>
+              </div>
+              <p>Lofty brushed wool cover with a concealed brass zip and feather pad.</p>
+              <div class="buy">
+                <p class="price">$78</p>
+                <button class="add" type="button" data-sku="cushion" data-name="Merino cushion" data-price="78">Add to bag<span class="visually-hidden">, merino cushion</span></button>
+              </div>
+            </article>
           </div>
         </div>
-        <p id="bag-status" class="note" role="status"></p>
+        <p id="bag-status" class="note visually-hidden" role="status"></p>
       </section>
 
+      <!-- ORDERS VIEW -->
       <section id="orders" hidden>
-        <div id="orders-guest">
-          <p class="lede">Sign in to see your bag and the orders you have placed.</p>
-          <button type="submit" form="setup">Sign in</button>
-        </div>
-        <div id="orders-member" hidden>
-          <h2>In your bag</h2>
-          <p id="bag-empty" class="lede">Your bag is empty.</p>
-          <ul id="bag" class="lines" role="list"></ul>
-          <button id="place" type="button" hidden>Place order</button>
-          <h2>Placed</h2>
-          <p id="placed-empty" class="lede">Nothing on the way.</p>
-          <ul id="placed" class="lines" role="list"></ul>
-          <p id="orders-note" class="note" role="status"></p>
+        <div class="orders-layout">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Shopping bag</h2>
+              <button id="clear-bag" class="quiet small-btn" type="button" hidden>Clear bag</button>
+            </div>
+            <p id="bag-empty" class="lede">Your bag is empty. Add a piece from the shop.</p>
+            <ul id="bag" class="lines bag-lines" role="list"></ul>
+            <div id="bag-summary" class="bag-summary" hidden>
+              <div class="bag-total">
+                <span>Subtotal</span>
+                <strong id="bag-subtotal">$0</strong>
+              </div>
+              <button id="place" type="button">Place order</button>
+              <button id="orders-signin-cta" type="button" data-action="sign-in" hidden>Sign in to place order</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Placed orders</h2>
+              <button id="reload-orders" class="quiet small-btn" type="button" hidden>Reload API</button>
+            </div>
+
+            <div id="orders-loading" class="skeleton-stack" hidden>
+              <div class="skeleton-line"></div>
+              <div class="skeleton-line short"></div>
+            </div>
+
+            <div id="orders-guest">
+              <p class="lede">Sign in with VerifyX to see your placed orders and query your protected API resource.</p>
+              <button type="button" data-action="sign-in">Sign in</button>
+            </div>
+
+            <div id="orders-member" hidden>
+              <div id="api-telemetry" class="telemetry" hidden></div>
+              <p id="placed-empty" class="lede">Nothing on the way yet.</p>
+              <ul id="placed" class="lines" role="list"></ul>
+              <pre id="orders-raw" class="code-box" hidden></pre>
+              <div id="orders-stepup-wrap" class="inline-cta" hidden>
+                <p class="hint">Your token lacks the required API scope.</p>
+                <button id="orders-stepup-btn" class="quiet small-btn" type="button">Step-up sign-in</button>
+              </div>
+              <p id="orders-note" class="note" role="status"></p>
+            </div>
+          </div>
         </div>
       </section>
 
+      <!-- ACCOUNT VIEW -->
       <section id="account" hidden>
-        <div id="account-guest">
-          <p class="lede">Sign in to see your profile, the token claims, and the tokens from this session.</p>
-          <button type="submit" form="setup">Sign in</button>
+        <div id="account-loading" class="panel skeleton-stack" hidden>
+          <div class="skeleton-row">
+            <div class="skeleton-circle"></div>
+            <div class="skeleton-col">
+              <div class="skeleton-line"></div>
+              <div class="skeleton-line short"></div>
+            </div>
+          </div>
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line"></div>
         </div>
+
+        <div id="account-guest" class="panel empty-panel">
+          <h2>Sign in to view your session</h2>
+          <p class="lede">Authenticate with your VerifyX tenant to inspect ID &amp; access claims, test <code>hasScope()</code>, call UserInfo, and verify token isolation across tabs.</p>
+          <div class="action-row">
+            <button type="button" data-action="sign-in">Sign in</button>
+            <button class="quiet" type="button" data-action="open-setup">Tenant setup</button>
+          </div>
+        </div>
+
         <div id="account-member" hidden>
-          <div class="profile-card">
-            <div id="account-avatar" class="avatar" aria-hidden="true"></div>
-            <div>
-              <p id="account-name" class="display"></p>
-              <p id="account-email" class="lede"></p>
+          <div class="account-grid">
+            <div class="panel identity-panel">
+              <div class="profile-card">
+                <div id="account-avatar" class="avatar" aria-hidden="true"></div>
+                <div class="identity-meta">
+                  <div class="name-row">
+                    <p id="account-name" class="display"></p>
+                    <span id="verified-badge" class="badge badge-ok" hidden>Verified email</span>
+                  </div>
+                  <p id="account-email" class="lede"></p>
+                </div>
+              </div>
+
+              <div id="org-card" class="org-card" hidden>
+                <div class="org-head">
+                  <span class="tag">Organization</span>
+                  <strong id="org-name"></strong>
+                  <code id="org-id"></code>
+                </div>
+                <div id="org-roles" class="chip-list"></div>
+              </div>
+
+              <div class="action-row">
+                <button id="refresh-user-btn" class="quiet small-btn" type="button">Refresh profile</button>
+                <button id="force-refresh-btn" class="quiet small-btn" type="button">Rotate refresh token</button>
+                <button id="stepup-btn" class="quiet small-btn" type="button">Step-up auth</button>
+                <button id="account-signout-btn" class="quiet small-btn" type="button">Sign out</button>
+              </div>
+            </div>
+
+            <div class="panel grant-panel">
+              <h2>Session &amp; grant status</h2>
+              <dl class="meta-grid">
+                <div>
+                  <dt>Storage mode</dt>
+                  <dd id="meta-storage">Memory (Worker vault)</dd>
+                </div>
+                <div>
+                  <dt>Audience</dt>
+                  <dd id="meta-audience">—</dd>
+                </div>
+                <div>
+                  <dt>Token expires</dt>
+                  <dd id="meta-expiry">—</dd>
+                </div>
+                <div>
+                  <dt>Token binding</dt>
+                  <dd id="meta-dpop">—</dd>
+                </div>
+                <div>
+                  <dt>Cross-tab sync</dt>
+                  <dd id="meta-crosstab">BroadcastChannel + SSO check</dd>
+                </div>
+              </dl>
+              <h3>Synchronous <code>hasScope()</code> checks</h3>
+              <div id="scope-chips" class="chip-list" aria-live="polite"></div>
             </div>
           </div>
-          <p class="account-actions">
-            <a id="edit-profile" class="account-edit" hidden>Edit profile</a>
-            <a id="manage-passkey" class="account-edit" hidden>Manage passkey</a>
-          </p>
-          <p id="edit-profile-hint" class="hint" hidden>Password, email, and phone are changed on your issuer. A passkey is added there too. This shop reads the profile again when you come back.</p>
-          <form id="profile-edit">
-            <div class="field">
-              <label for="given-name">Given name</label>
-              <input id="given-name" name="given_name" type="text" required maxlength="64" autocomplete="given-name" />
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Hosted account pages</h2>
+              <button id="discover-passkeys-btn" class="quiet small-btn" type="button">Discover passkey endpoints</button>
             </div>
-            <button type="submit">Save name</button>
-          </form>
-          <h2>Authenticator</h2>
-          <button id="totp-start" type="button">Set up authenticator</button>
-          <p id="totp-secret" class="hint" hidden></p>
-          <form id="totp-confirm" hidden>
-            <div class="field">
-              <label for="totp-code">Authenticator code</label>
-              <input
-                id="totp-code"
-                name="code"
-                type="text"
-                inputmode="numeric"
-                autocomplete="one-time-code"
-                pattern="[0-9]{6,8}"
-                minlength="6"
-                maxlength="8"
-                required
-              />
+            <p class="hint">Hosted pages handle email, phone, and WebAuthn passkeys on the issuer origin. Any returned <code>?result=</code> parameter is treated as an unverified hint.</p>
+            <div id="hosted-links" class="action-row hosted-links">
+              <a id="hosted-profile" class="pill-link" hidden>Edit profile</a>
+              <a id="hosted-passkey" class="pill-link" hidden>Manage passkeys</a>
+              <a id="hosted-security" class="pill-link" hidden>Security</a>
+              <a id="hosted-sessions" class="pill-link" hidden>Sessions</a>
+              <a id="hosted-apps" class="pill-link" hidden>Connected apps</a>
+              <a id="hosted-email" class="pill-link" hidden>Change email</a>
+              <a id="hosted-phone" class="pill-link" hidden>Change phone</a>
             </div>
-            <button type="submit">Confirm code</button>
-          </form>
-          <h2>Profile</h2>
-          <dl id="profile-fields" class="facts"></dl>
-          <div class="session">
-          <h2>ID token claims</h2>
-          <dl id="id-claims" class="facts"></dl>
-          <div class="token-block">
-            <h3>ID token</h3>
-            <div class="copyable">
-              <pre id="id-token" tabindex="0"></pre>
-              <span class="copy">
-                <button type="button" class="copy-button icon" command="--copy" commandfor="id-token" aria-label="Copy ID token"></button>
-                <span class="tip" role="status"></span>
-              </span>
-            </div>
+            <p id="passkey-discovery-result" class="note" hidden></p>
           </div>
-          <h2>Access token claims</h2>
-          <dl id="access-claims" class="facts"></dl>
-          <div class="token-block">
-            <h3>Access token</h3>
-            <div class="copyable">
-              <pre id="access-token" tabindex="0"></pre>
-              <span class="copy">
-                <button type="button" class="copy-button icon" command="--copy" commandfor="access-token" aria-label="Copy access token"></button>
-                <span class="tip" role="status"></span>
-              </span>
+
+          <div class="panel my-account-panel">
+            <div class="panel-head">
+              <div>
+                <h2>My Account API (<code>/me/v1</code>)</h2>
+                <p class="hint">Self-service profile, authenticators, sessions, consents, and GDPR export via <code>client.account</code>.</p>
+              </div>
+              <div class="inspector-tabs" role="tablist" aria-label="My Account sections">
+                <button class="tab-btn" type="button" role="tab" id="ma-tab-profile" aria-selected="true" aria-controls="ma-panel-profile">Profile</button>
+                <button class="tab-btn" type="button" role="tab" id="ma-tab-security" aria-selected="false" aria-controls="ma-panel-security">Security &amp; MFA</button>
+                <button class="tab-btn" type="button" role="tab" id="ma-tab-sessions" aria-selected="false" aria-controls="ma-panel-sessions">Sessions</button>
+                <button class="tab-btn" type="button" role="tab" id="ma-tab-apps" aria-selected="false" aria-controls="ma-panel-apps">Apps &amp; IDs</button>
+                <button class="tab-btn" type="button" role="tab" id="ma-tab-privacy" aria-selected="false" aria-controls="ma-panel-privacy">Privacy</button>
+              </div>
             </div>
-          </div>
-          <div class="token-block">
-            <h3>Refresh token</h3>
-            <div class="copyable">
-              <pre id="refresh-token" tabindex="0"></pre>
-              <span class="copy">
-                <button type="button" class="copy-button icon" command="--copy" commandfor="refresh-token" aria-label="Copy refresh token"></button>
-                <span class="tip" role="status"></span>
-              </span>
+
+            <div id="my-account-callout" class="inline-cta" hidden>
+              <div>
+                <strong id="my-account-callout-title">My Account API is not enabled on this session</strong>
+                <p id="my-account-callout-body" class="hint"></p>
+              </div>
+              <div class="action-row">
+                <button id="enable-my-account-cta" class="small-btn" type="button">Enable My Account API &amp; sign in</button>
+                <a id="my-account-hosted-fallback" class="pill-link" hidden>Open hosted page</a>
+              </div>
             </div>
+
+            <!-- My Account: Profile -->
+            <div id="ma-panel-profile" role="tabpanel" aria-labelledby="ma-tab-profile">
+              <form id="profile-edit-form" class="compact-form" novalidate>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="ma-given-name">Given name</label>
+                    <input id="ma-given-name" name="given_name" type="text" maxlength="64" autocomplete="given-name" />
+                  </div>
+                  <div class="field">
+                    <label for="ma-family-name">Family name</label>
+                    <input id="ma-family-name" name="family_name" type="text" maxlength="64" autocomplete="family-name" />
+                  </div>
+                  <div class="field">
+                    <label for="ma-locale">Locale</label>
+                    <input id="ma-locale" name="locale" type="text" maxlength="35" placeholder="en-US" />
+                  </div>
+                </div>
+                <div class="action-row">
+                  <button type="submit" class="small-btn">Save profile</button>
+                  <button id="load-ma-profile-btn" class="quiet small-btn" type="button">Load schema &amp; values</button>
+                </div>
+              </form>
+              <ul id="ma-profile-attrs" class="lines" role="list"></ul>
+
+              <div class="sub-section form-grid">
+                <form id="email-change-form" class="compact-form" novalidate>
+                  <h3>Verified email change</h3>
+                  <div class="input-with-btn">
+                    <input id="ma-new-email" type="email" autocomplete="email" placeholder="new@example.com" aria-label="New email address" required />
+                    <button type="submit" class="quiet small-btn">Send code</button>
+                  </div>
+                </form>
+                <form id="email-verify-form" class="compact-form" hidden novalidate>
+                  <div class="input-with-btn">
+                    <input id="ma-email-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Email code" aria-label="Email verification code" required />
+                    <button type="submit" class="small-btn">Confirm email</button>
+                  </div>
+                </form>
+
+                <form id="phone-change-form" class="compact-form" novalidate>
+                  <h3>Verified phone change</h3>
+                  <div class="input-with-btn">
+                    <input id="ma-new-phone" type="tel" autocomplete="tel" placeholder="+14155550100" aria-label="New phone number" required />
+                    <button type="submit" class="quiet small-btn">Send SMS</button>
+                  </div>
+                </form>
+                <form id="phone-verify-form" class="compact-form" hidden novalidate>
+                  <div class="input-with-btn">
+                    <input id="ma-phone-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="SMS code" aria-label="Phone verification code" required />
+                    <button type="submit" class="small-btn">Confirm phone</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <!-- My Account: Security & MFA -->
+            <div id="ma-panel-security" role="tabpanel" aria-labelledby="ma-tab-security" hidden>
+              <div class="action-row">
+                <button id="load-methods-btn" class="quiet small-btn" type="button">Load methods</button>
+                <button id="totp-start" class="small-btn" type="button">Set up TOTP authenticator</button>
+                <button id="passkey-enroll-btn" class="quiet small-btn" type="button">Add passkey</button>
+                <button id="recovery-codes-btn" class="quiet small-btn" type="button">Generate recovery codes</button>
+              </div>
+
+              <div id="totp-box" class="inline-panel" hidden>
+                <p id="totp-secret" class="hint"></p>
+                <form id="totp-confirm" class="compact-form" novalidate>
+                  <div class="input-with-btn">
+                    <input
+                      id="totp-code"
+                      name="code"
+                      type="text"
+                      inputmode="numeric"
+                      autocomplete="one-time-code"
+                      pattern="[0-9]{6,8}"
+                      minlength="6"
+                      maxlength="8"
+                      required
+                      placeholder="6-digit code"
+                      aria-label="Authenticator verification code"
+                    />
+                    <button type="submit" class="small-btn">Verify code</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="sub-section form-grid">
+                <form id="email-factor-start-form" class="compact-form" novalidate>
+                  <h3>Email MFA factor</h3>
+                  <div class="input-with-btn">
+                    <input id="ma-factor-email" type="email" autocomplete="email" placeholder="Optional override email" aria-label="MFA email address" />
+                    <button type="submit" class="quiet small-btn">Send MFA code</button>
+                  </div>
+                </form>
+                <form id="email-factor-verify-form" class="compact-form" hidden novalidate>
+                  <div class="input-with-btn">
+                    <input id="ma-factor-email-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Email MFA code" aria-label="Email MFA verification code" required />
+                    <button type="submit" class="small-btn">Enable Email MFA</button>
+                  </div>
+                </form>
+
+                <form id="sms-factor-start-form" class="compact-form" novalidate>
+                  <h3>SMS MFA factor</h3>
+                  <div class="input-with-btn">
+                    <input id="ma-factor-sms" type="tel" autocomplete="tel" placeholder="Optional +14155550100" aria-label="MFA phone number" />
+                    <button type="submit" class="quiet small-btn">Send SMS code</button>
+                  </div>
+                </form>
+                <form id="sms-factor-verify-form" class="compact-form" hidden novalidate>
+                  <div class="input-with-btn">
+                    <input id="ma-factor-sms-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="SMS MFA code" aria-label="SMS MFA verification code" required />
+                    <button type="submit" class="small-btn">Enable SMS MFA</button>
+                  </div>
+                </form>
+              </div>
+
+              <pre id="recovery-codes-box" class="code-box" hidden></pre>
+              <ul id="ma-methods-list" class="lines" role="list"></ul>
+
+              <form id="password-change-form" class="compact-form sub-section" novalidate>
+                <h3>Change password</h3>
+                <p class="hint">A successful password change ends the current session across all tabs (<code>C-84</code>).</p>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="current-password">Current password</label>
+                    <input id="current-password" name="currentPassword" type="password" required autocomplete="current-password" />
+                  </div>
+                  <div class="field">
+                    <label for="new-password">New password</label>
+                    <input id="new-password" name="newPassword" type="password" required minlength="8" autocomplete="new-password" />
+                  </div>
+                </div>
+                <button type="submit" class="quiet small-btn">Change password</button>
+              </form>
+            </div>
+
+            <!-- My Account: Sessions -->
+            <div id="ma-panel-sessions" role="tabpanel" aria-labelledby="ma-tab-sessions" hidden>
+              <div class="action-row">
+                <button id="load-sessions-btn" class="quiet small-btn" type="button">Load sessions</button>
+                <button id="revoke-other-sessions-btn" class="quiet small-btn" type="button">Revoke other sessions</button>
+              </div>
+              <ul id="ma-sessions-list" class="lines" role="list"></ul>
+            </div>
+
+            <!-- My Account: Consents & Linked Identities -->
+            <div id="ma-panel-apps" role="tabpanel" aria-labelledby="ma-tab-apps" hidden>
+              <div class="action-row">
+                <button id="load-apps-btn" class="quiet small-btn" type="button">Load connected apps &amp; identities</button>
+              </div>
+              <h3>Connected applications</h3>
+              <ul id="ma-consents-list" class="lines" role="list"></ul>
+              <h3>Linked identities</h3>
+              <ul id="ma-identities-list" class="lines" role="list"></ul>
+            </div>
+
+            <!-- My Account: GDPR Export & Account Deletion -->
+            <div id="ma-panel-privacy" role="tabpanel" aria-labelledby="ma-tab-privacy" hidden>
+              <div class="action-row">
+                <button id="export-data-btn" class="quiet small-btn" type="button">Export account data (JSON)</button>
+                <button id="delete-account-btn" class="quiet small-btn danger-btn" type="button">Delete account</button>
+              </div>
+              <p class="hint">Deleting your account permanently erases your user record and ends all sessions.</p>
+              <pre id="export-preview" class="code-box" hidden></pre>
+            </div>
+
+            <p id="my-account-note" class="note" role="status"></p>
           </div>
-          <p class="hint">Shown so you can inspect this sign-in. Do not paste a token into another site.</p>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>OIDC Profile (<code>fetchUser()</code>)</h2>
+              <label class="toggle-inline">
+                <input id="show-empty-profile" type="checkbox" />
+                <span>Show unset fields</span>
+              </label>
+            </div>
+            <dl id="profile-fields" class="facts"></dl>
+          </div>
+
+          <div class="session panel">
+            <div class="panel-head">
+              <h2>Token &amp; claim inspector</h2>
+              <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+                <button class="tab-btn" type="button" role="tab" id="tab-id" aria-selected="true" aria-controls="panel-id">ID claims</button>
+                <button class="tab-btn" type="button" role="tab" id="tab-access" aria-selected="false" aria-controls="panel-access">Access claims</button>
+                <button class="tab-btn" type="button" role="tab" id="tab-raw" aria-selected="false" aria-controls="panel-raw">Tokens</button>
+              </div>
+            </div>
+
+            <div id="panel-id" role="tabpanel" aria-labelledby="tab-id">
+              <dl id="id-claims" class="facts"></dl>
+            </div>
+
+            <div id="panel-access" role="tabpanel" aria-labelledby="tab-access" hidden>
+              <dl id="access-claims" class="facts"></dl>
+            </div>
+
+            <div id="panel-raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
+              <div class="token-block">
+                <h3>ID token</h3>
+                <div class="copyable">
+                  <pre id="id-token" tabindex="0"></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button icon" command="--copy" commandfor="id-token" aria-label="Copy ID token"></button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+              <div class="token-block">
+                <h3>Access token</h3>
+                <div class="copyable">
+                  <pre id="access-token" tabindex="0"></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button icon" command="--copy" commandfor="access-token" aria-label="Copy access token"></button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+              <div class="token-block">
+                <h3>Refresh token</h3>
+                <div class="copyable">
+                  <pre id="refresh-token" tabindex="0"></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button icon" command="--copy" commandfor="refresh-token" aria-label="Copy refresh token"></button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+              </div>
+              <p class="hint">Tokens are shown here only for developer verification. <code>SessionSnapshot</code> never includes them.</p>
+            </div>
           </div>
           <p id="account-note" class="note" role="status"></p>
         </div>
       </section>
     </main>
-    <footer class="frame">
-      <details id="connection" class="more">
-        <summary>Tenant setup</summary>
-        <form id="setup" method="post" action="/">
-          <div class="field">
-            <label for="issuer">Issuer <span aria-hidden="true">*</span></label>
-            <p id="issuer-hint" class="hint">The tenant issuer, such as https://acme.verifyx.tanver.xyz.</p>
-            <input
-              id="issuer"
-              name="issuer"
-              type="url"
-              required
-              inputmode="url"
-              autocomplete="off"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              enterkeyhint="next"
-              placeholder="https://acme.verifyx.tanver.xyz"
-              aria-describedby="issuer-hint"
-            />
-          </div>
-          <div class="field">
-            <label for="client-id">Client ID <span aria-hidden="true">*</span></label>
-            <p id="client-hint" class="hint">A public client registered for the authorization code grant.</p>
-            <input
-              id="client-id"
-              name="clientId"
-              type="text"
-              required
-              maxlength="256"
-              autocomplete="off"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              enterkeyhint="next"
-              aria-describedby="client-hint"
-            />
-          </div>
-          <div class="field">
-            <label for="scope">Scope <span aria-hidden="true">*</span></label>
-            <input
-              id="scope"
-              name="scope"
-              type="text"
-              required
-              maxlength="512"
-              autocomplete="off"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              enterkeyhint="next"
-              value="openid profile email offline_access"
-            />
-          </div>
-          <div class="field">
-            <label for="resource">API resource</label>
-            <p id="resource-hint" class="hint">Optional. When set, Orders asks this origin for a list.</p>
-            <input
-              id="resource"
-              name="resource"
-              type="url"
-              inputmode="url"
-              autocomplete="off"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              enterkeyhint="next"
-              placeholder="https://api.example.com"
-              aria-describedby="resource-hint"
-            />
-          </div>
-          <div class="field">
-            <label for="redirect">Redirect URI <span aria-hidden="true">*</span></label>
-            <p id="redirect-hint" class="hint">Register this exact URI on the client.</p>
+
+    <!-- Tenant Setup Modal Dialog (light-dismiss + accessible validation) -->
+    <dialog id="setup-dialog" class="setup-dialog" closedby="any" aria-labelledby="setup-title">
+      <div class="dialog-head">
+        <div>
+          <h2 id="setup-title">Tenant setup</h2>
+          <p class="hint">Configure any VerifyX public client. Settings sync across tabs without storing tokens in <code>localStorage</code>.</p>
+        </div>
+        <button id="setup-close" class="icon-btn" type="button" aria-label="Close tenant setup">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="setup" method="post" action="/" novalidate>
+        <div class="field">
+          <label for="issuer">Issuer URL <span aria-hidden="true">*</span></label>
+          <p id="issuer-hint" class="hint">Your tenant issuer, e.g. <code>https://&lt;tenant&gt;.verifyx.example</code>.</p>
+          <input
+            id="issuer"
+            name="issuer"
+            type="url"
+            required
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="https://<tenant>.verifyx.example"
+            aria-describedby="issuer-hint"
+            aria-invalid="false"
+            data-error="issuer-error"
+          />
+          <p id="issuer-error" class="field-error">Enter a valid issuer URL starting with https:// (or http://localhost).</p>
+        </div>
+
+        <div class="field">
+          <label for="client-id">Client ID <span aria-hidden="true">*</span></label>
+          <p id="client-hint" class="hint">Public client registered for Authorization Code + PKCE (no secret).</p>
+          <input
+            id="client-id"
+            name="clientId"
+            type="text"
+            required
+            maxlength="256"
+            pattern="^\S+$"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="marlow-web"
+            aria-describedby="client-hint"
+            aria-invalid="false"
+            data-error="client-id-error"
+          />
+          <p id="client-id-error" class="field-error">Enter a client ID with no spaces.</p>
+        </div>
+
+        <div class="field">
+          <label for="scope">Scopes <span aria-hidden="true">*</span></label>
+          <input
+            id="scope"
+            name="scope"
+            type="text"
+            required
+            maxlength="512"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            value="openid profile email offline_access"
+            aria-invalid="false"
+            data-error="scope-error"
+          />
+          <p id="scope-error" class="field-error">Enter one or more space-separated scopes (include openid).</p>
+        </div>
+
+        <div class="field">
+          <label for="redirect">Redirect URI <span aria-hidden="true">*</span></label>
+          <p id="redirect-hint" class="hint">Register this exact URL on your VerifyX client.</p>
+          <div class="input-with-btn">
             <input
               id="redirect"
               name="redirectUri"
@@ -285,27 +767,128 @@
               autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
-              enterkeyhint="done"
+              enterkeyhint="next"
               aria-describedby="redirect-hint"
+              aria-invalid="false"
+              data-error="redirect-error"
             />
+            <button id="copy-redirect-btn" class="quiet small-btn" type="button">Copy</button>
           </div>
-          <fieldset aria-describedby="storage-hint">
-            <legend>Token storage</legend>
-            <p id="storage-hint" class="hint">
-              Memory clears on reload. The refresh token stays in a worker, and this page cannot read it. This tab keeps the refresh token until the tab closes. Any script on this page can read that copy.
-            </p>
-            <div class="choice">
-              <input id="storage-memory" type="radio" name="storage" value="memory" checked />
-              <label for="storage-memory">Memory only</label>
+          <p id="redirect-error" class="field-error">Enter a valid redirect URI.</p>
+        </div>
+
+        <details class="advanced-options">
+          <summary>Advanced options (API resource, organization, storage, DPoP)</summary>
+          <div class="advanced-body">
+            <div class="field">
+              <label for="resource">API resource</label>
+              <p id="resource-hint" class="hint">Optional RFC 8707 audience. When set, Orders calls this origin via <code>auth.fetch()</code>.</p>
+              <input
+                id="resource"
+                name="resource"
+                type="url"
+                inputmode="url"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="next"
+                placeholder="https://api.example.com"
+                aria-describedby="resource-hint"
+                aria-invalid="false"
+                data-error="resource-error"
+              />
+              <p id="resource-error" class="field-error">Enter a valid URL for the API resource, or leave it blank.</p>
             </div>
-            <div class="choice">
-              <input id="storage-session" type="radio" name="storage" value="session" />
-              <label for="storage-session">This tab</label>
+
+            <div class="field">
+              <label for="organization">Organization</label>
+              <p id="organization-hint" class="hint">Optional organization ID or name sent on authorize.</p>
+              <input
+                id="organization"
+                name="organization"
+                type="text"
+                maxlength="128"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="done"
+                placeholder="acme-corp"
+                aria-describedby="organization-hint"
+                aria-invalid="false"
+                data-error="organization-error"
+              />
+              <p id="organization-error" class="field-error">Organization must be 1 to 128 characters without spaces.</p>
             </div>
-          </fieldset>
-        </form>
-      </details>
-    </footer>
+
+            <fieldset>
+              <legend>My Account API (<code>/me/v1</code>)</legend>
+              <p class="hint">Request the <code>{issuer}/me/</code> audience and <code>account:*</code> scopes at sign-in.</p>
+              <div class="choice">
+                <input id="enable-my-account" type="checkbox" name="enableMyAccount" />
+                <label for="enable-my-account">Enable My Account self-service API</label>
+              </div>
+            </fieldset>
+
+            <fieldset aria-describedby="storage-hint">
+              <legend>Token storage</legend>
+              <p id="storage-hint" class="hint">
+                <strong>Memory only</strong> keeps the refresh token in an isolated vault and clears on reload. <strong>This tab</strong> uses <code>sessionTokenCache()</code> for reload persistence within one tab.
+              </p>
+              <div class="choice">
+                <input id="storage-memory" type="radio" name="storage" value="memory" checked />
+                <label for="storage-memory">Memory only (Web Worker vault)</label>
+              </div>
+              <div class="choice">
+                <input id="storage-session" type="radio" name="storage" value="session" />
+                <label for="storage-session">This tab (sessionStorage)</label>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>DPoP sender-constraining (RFC 9449)</legend>
+              <div class="choice">
+                <input id="dpop-required" type="radio" name="dpop" value="required" />
+                <label for="dpop-required">Required (refuse Bearer fallback · <code>dpop: "required"</code>)</label>
+              </div>
+              <div class="choice">
+                <input id="dpop-on" type="radio" name="dpop" value="on" />
+                <label for="dpop-on">On (force DPoP · <code>dpop: true</code>)</label>
+              </div>
+              <div class="choice">
+                <input id="dpop-auto" type="radio" name="dpop" value="auto" checked />
+                <label for="dpop-auto">Auto (enable when issuer advertises ES256)</label>
+              </div>
+              <div class="choice">
+                <input id="dpop-off" type="radio" name="dpop" value="off" />
+                <label for="dpop-off">Off (Bearer tokens only · <code>dpop: false</code>)</label>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>Protocol extensions (PAR &amp; JARM)</legend>
+              <div class="choice">
+                <input id="enable-par" type="checkbox" name="par" />
+                <label for="enable-par">Use Pushed Authorization Requests (RFC 9126 · <code>par: true</code>)</label>
+              </div>
+              <div class="choice">
+                <input id="enable-jarm" type="checkbox" name="jarm" />
+                <label for="enable-jarm">Use signed JARM callback (<code>response_mode=query.jwt</code>)</label>
+              </div>
+            </fieldset>
+          </div>
+        </details>
+
+        <div class="dialog-actions">
+          <button id="save-signin-btn" type="submit">Save &amp; sign in</button>
+          <button id="save-only-btn" class="quiet" type="button">Save settings</button>
+          <button id="reset-config-btn" class="quiet" type="button">Reset</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

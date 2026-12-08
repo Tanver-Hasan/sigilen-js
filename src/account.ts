@@ -228,6 +228,8 @@ export interface AccountDeps {
   sessionEnded(): void;
   /** Discovery and other unauthenticated issuer calls. Defaults to `fetch`. */
   fetch?(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  /** Throws `client_destroyed` if the parent client was disposed. */
+  assertLive?(): void;
 }
 
 export interface AccountApi {
@@ -312,6 +314,7 @@ export function withoutAccountResult(href: string): string {
 export function stepUpChallenge(response: Response): StepUpChallenge | null {
   if (response.status !== 401) return null;
   const header = response.headers.get("www-authenticate") ?? "";
+  if (!/(?:^|,)\s*(?:Bearer|DPoP)\s+/i.test(header)) return null;
   if (authParam(header, "error") !== "insufficient_user_authentication") return null;
   const acrValues = authParam(header, "acr_values");
   const maxAgeRaw = authParam(header, "max_age");
@@ -330,8 +333,14 @@ export function createAccount(deps: AccountDeps): AccountApi {
   const fetchImpl = deps.fetch ?? globalThis.fetch.bind(globalThis);
 
   async function call(path: string, scope: AccountScope, init?: RequestInit): Promise<Response> {
-    const send = async (): Promise<Response> => {
-      const grant = await deps.getGrant({ resource: audience, scope });
+    deps.assertLive?.();
+    const send = async (forceRefresh = false): Promise<Response> => {
+      deps.assertLive?.();
+      const grant = await deps.getGrant({
+        resource: audience,
+        scope,
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      });
       return grant.fetch(accountUrl(deps.issuer, path), {
         ...init,
         headers: init?.headers,
@@ -339,7 +348,14 @@ export function createAccount(deps: AccountDeps): AccountApi {
     };
     const first = await send();
     const challenge = stepUpChallenge(first);
-    if (challenge === null) return first;
+    if (challenge === null) {
+      if (first.status !== 401) return first;
+      try {
+        return await send(true);
+      } catch {
+        return first;
+      }
+    }
     await deps.stepUp(challenge, scope);
     const second = await send();
     if (stepUpChallenge(second) !== null) {
@@ -575,11 +591,18 @@ export function createAccount(deps: AccountDeps): AccountApi {
       deps.sessionEnded();
     },
     async passkeyEndpoints() {
-      const response = await fetchImpl(accountUrl(deps.issuer, "/.well-known/passkey-endpoints"), {
-        method: "GET",
-        redirect: "manual",
-        headers: { accept: "application/json" },
-      });
+      deps.assertLive?.();
+      let response: Response;
+      try {
+        response = await fetchImpl(accountUrl(deps.issuer, "/.well-known/passkey-endpoints"), {
+          method: "GET",
+          redirect: "manual",
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (error) {
+        throw new AuthError("network_error", "The issuer could not be reached.", { cause: error });
+      }
       const payload = record(await ok(response, [200]));
       return {
         enroll: accountPageUrl(deps.issuer, requiredString(payload, "enroll")),
@@ -587,9 +610,11 @@ export function createAccount(deps: AccountDeps): AccountApi {
       };
     },
     hostedUrl(page) {
+      deps.assertLive?.();
       return hostedAccountUrl(deps.issuer, page, deps.clientId, deps.redirectUri);
     },
     openHosted(page) {
+      deps.assertLive?.();
       deps.navigate(hostedAccountUrl(deps.issuer, page, deps.clientId, deps.redirectUri));
     },
   };

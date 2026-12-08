@@ -13,15 +13,6 @@ export function algorithmsFor(advertised: readonly string[]): readonly string[] 
   return allowed;
 }
 
-export interface VerifiedAccessToken {
-  readonly token: string;
-  readonly subject: string;
-  readonly audiences: readonly string[];
-  readonly scope: string;
-  readonly expiresAt: number;
-  readonly clientId: string;
-}
-
 export interface VerifiedIdToken {
   readonly token: string;
   readonly subject: string;
@@ -30,47 +21,6 @@ export interface VerifiedIdToken {
   readonly accessTokenHash?: string;
   /** Seconds since the epoch, from the `auth_time` claim. */
   readonly authTime?: number;
-}
-
-export async function verifyAccessToken(
-  token: string,
-  keys: JWTVerifyGetKey,
-  expected: { readonly issuer: string; readonly audience: string; readonly clientId: string; readonly now: Date; readonly clockSkewSeconds: number },
-): Promise<VerifiedAccessToken> {
-  const { payload } = await verify(token, keys, {
-    issuer: expected.issuer,
-    audience: expected.audience,
-    clockTolerance: expected.clockSkewSeconds,
-    currentDate: expected.now,
-    typ: "at+JWT",
-  });
-  if (isBound(payload)) {
-    throw new AuthError(
-      "token_bound",
-      "This access token is bound to a key this client does not hold. Bearer use is refused.",
-    );
-  }
-  const subject = requiredStringClaim(payload, "sub");
-  const clientId = requiredStringClaim(payload, "client_id");
-  if (clientId !== expected.clientId) {
-    throw new AuthError("invalid_token", "The access token was issued to a different client.");
-  }
-  const scope = payload["scope"];
-  if (typeof scope !== "string") {
-    throw new AuthError("invalid_token", "The access token did not contain a scope string.");
-  }
-  const exp = payload.exp;
-  if (typeof exp !== "number") {
-    throw new AuthError("invalid_token", "The access token did not contain an expiry.");
-  }
-  return {
-    token,
-    subject,
-    audiences: audiencesOf(payload),
-    scope,
-    expiresAt: exp * 1000,
-    clientId,
-  };
 }
 
 export async function verifyIdToken(
@@ -85,7 +35,12 @@ export async function verifyIdToken(
     readonly algorithms: readonly string[];
   },
 ): Promise<VerifiedIdToken> {
-  const header = decodeProtectedHeader(token);
+  let header: { alg?: string };
+  try {
+    header = decodeProtectedHeader(token);
+  } catch (error) {
+    throw new AuthError("invalid_token", "The token could not be verified.", { cause: error });
+  }
   if (header.alg === "ML-DSA-65" && !(await mlDsaSupported())) {
     throw new AuthError("unsupported_alg", "This browser cannot verify ML-DSA-65 ID tokens. Use ES256 or RS256 for browser apps.");
   }
@@ -162,6 +117,13 @@ export function claimsOf(token: string): Record<string, unknown> {
   }
 }
 
+export function dpopThumbprintFromToken(token: string): string | undefined {
+  const cnf = claimsOf(token)["cnf"];
+  if (!isRecord(cnf)) return undefined;
+  const jkt = cnf["jkt"];
+  return typeof jkt === "string" && jkt.length > 0 ? jkt : undefined;
+}
+
 /** True when the token should not be reused. An unreadable token is expired. */
 export function accessTokenExpired(token: string, nowMs: number, clockSkewSeconds: number): boolean {
   try {
@@ -186,6 +148,7 @@ export interface AuthorizationResponseClaims {
   readonly code?: string;
   readonly state?: string;
   readonly error?: string;
+  readonly description?: string;
   readonly iss?: string;
 }
 
@@ -210,6 +173,7 @@ export async function verifyAuthorizationResponse(
     ...(typeof payload["code"] === "string" ? { code: payload["code"] } : {}),
     ...(typeof payload["state"] === "string" ? { state: payload["state"] } : {}),
     ...(typeof payload["error"] === "string" ? { error: payload["error"] } : {}),
+    ...(typeof payload["error_description"] === "string" ? { description: payload["error_description"] } : {}),
     ...(typeof payload["iss"] === "string" ? { iss: payload["iss"] } : {}),
   };
 }
@@ -314,21 +278,6 @@ function jsonClaim(value: unknown): boolean {
     return Object.values(value).every(jsonClaim);
   }
   return false;
-}
-
-function audiencesOf(payload: JWTPayload): readonly string[] {
-  const aud = payload.aud;
-  if (typeof aud === "string" && aud.length > 0) return [aud];
-  if (Array.isArray(aud) && aud.length > 0 && aud.every((item) => typeof item === "string" && item.length > 0)) {
-    return aud;
-  }
-  throw new AuthError("invalid_token", "The access token did not name an audience.");
-}
-
-function isBound(payload: JWTPayload): boolean {
-  const confirmation = payload["cnf"];
-  if (!isRecord(confirmation)) return false;
-  return typeof confirmation["jkt"] === "string" || typeof confirmation["x5t#S256"] === "string";
 }
 
 function requiredStringClaim(payload: JWTPayload, name: string): string {

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, SignJWT } from "jose";
+import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify, SignJWT } from "jose";
 import { createAuthClient, safeReturnTo, type AuthClient, type AuthClientOptions } from "../src/client.js";
 import { AuthError } from "../src/errors.js";
-import { loadOrCreateDpopKey } from "../src/dpop.js";
+import { loadOrCreateDpopKey, publicKeyThumbprint } from "../src/dpop.js";
 import type { RefreshLock } from "../src/lock.js";
 import { createCodeChallenge } from "../src/pkce.js";
 import { memoryTokenCache, memoryTransactionStorage } from "../src/storage.js";
@@ -943,7 +943,7 @@ describe("createAuthClient", () => {
       },
     );
     await client.startLogin({ resource: [RESOURCE, other] });
-    assert.deepEqual(authorizeUrl(authorize).searchParams.getAll("resource"), [RESOURCE, other, ISSUER]);
+    assert.deepEqual(authorizeUrl(authorize).searchParams.getAll("resource"), [RESOURCE, other]);
     await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
     await client.getGrant({ resource: RESOURCE });
     await client.getGrant({ resource: other });
@@ -1410,6 +1410,537 @@ describe("createAuthClient", () => {
     assert.equal(params.get("scope"), "openid orders.read");
     assert.equal(params.get("acr_values"), "phr");
   });
+
+  it("keeps the session anonymous when logout happens during an in-flight refresh", async () => {
+    const keys = await createSigningKeys();
+    const cache = memoryTokenCache();
+    let authorize = "";
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let callCount = 0;
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          callCount += 1;
+          if (callCount === 1) {
+            const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 30 });
+            const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+            return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+          }
+          await refreshGate;
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600 });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-2" };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { tokenCache: cache, leewaySeconds: 60 },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const pendingGrant = client.getGrant();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.logout();
+    releaseRefresh();
+    await assert.rejects(pendingGrant, (error: unknown) => error instanceof AuthError && error.code === "interaction_required");
+    assert.equal(client.getSnapshot().status, "anonymous");
+    assert.equal(cache.read(), null);
+  });
+
+  it("awaits startup restore before validating API targets in fetch", async () => {
+    const keys = await createSigningKeys();
+    const cache = memoryTokenCache();
+    const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600 });
+    const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: "n-1", accessToken: access });
+    await cache.write({
+      refreshToken: "rt-1",
+      idToken: id,
+      resources: [RESOURCE],
+      tokens: [{ audience: RESOURCE, token: access, scope: "openid profile", expiresAt: NOW + 3_600_000 }],
+    });
+    let apiCalls = 0;
+    const client = clientWith(
+      async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === `${ISSUER}/.well-known/openid-configuration`) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return jsonResponse(discoveryDocument());
+        }
+        if (url === `${ISSUER}/.well-known/jwks.json`) return jsonResponse({ keys: [keys.jwk] });
+        if (url === `${RESOURCE}/orders`) {
+          apiCalls += 1;
+          return jsonResponse([{ id: "1" }]);
+        }
+        return new Response(null, { status: 404 });
+      },
+      () => {},
+      { noResource: true, tokenCache: cache },
+    );
+    const response = await client.fetch(`${RESOURCE}/orders`);
+    assert.equal(response.status, 200);
+    assert.equal(apiCalls, 1);
+  });
+
+  it("C-31 keeps snapshot.user populated when another tab rotates the ID token", async () => {
+    const keys = await createSigningKeys();
+    const shared = memoryTokenCache();
+    const lock = queueLock();
+    let clock = NOW;
+    const initialAccess = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 120 });
+    const initialId = await signIdToken(keys, { nowSec: NOW / 1000, nonce: "n-1", accessToken: initialAccess, authTime: 1000 });
+    await shared.write({
+      refreshToken: "rt-1",
+      idToken: initialId,
+      authTime: 1000,
+      resources: [RESOURCE],
+      tokens: [{ audience: RESOURCE, token: initialAccess, scope: "openid profile", expiresAt: NOW + 120_000 }],
+    });
+    const fetchImpl = scriptedFetch(keys, {
+      tokenResponse: async () => {
+        const nextAccess = await signAccessToken(keys, { nowSec: Math.floor(clock / 1000), expiresIn: 3600 });
+        const nextId = await signIdToken(keys, {
+          nowSec: Math.floor(clock / 1000),
+          nonce: "n-2",
+          accessToken: nextAccess,
+          authTime: 1000,
+          extra: { name: "Ada Byron" },
+        });
+        return { access_token: nextAccess, token_type: "Bearer", refresh_token: "rt-2", id_token: nextId };
+      },
+    });
+    const first = clientWith(fetchImpl, () => {}, { tokenCache: shared, refreshLock: lock, leewaySeconds: 60, now: () => clock });
+    const second = clientWith(fetchImpl, () => {}, { tokenCache: shared, refreshLock: lock, leewaySeconds: 60, now: () => clock });
+    await Promise.all([first.whenReady(), second.whenReady()]);
+    assert.equal(second.getSnapshot().user?.name, "Ada Lovelace");
+    clock += 70_000;
+    await first.getGrant();
+    await second.getGrant();
+    assert.equal(second.getSnapshot().status, "authenticated");
+    assert.equal(second.getSnapshot().user?.name, "Ada Byron");
+  });
+
+  it("wraps malformed ID tokens as AuthError invalid_token", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: "not-a-jwt" };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await assert.rejects(
+      client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? "")),
+      (error: unknown) => error instanceof AuthError && error.code === "invalid_token",
+    );
+  });
+
+  it("C-17 surfaces error_description from a JARM authorization error", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(scriptedFetch(keys, {}), (url) => {
+      authorize = url;
+    });
+    await client.startLogin({ responseMode: "query.jwt" });
+    const state = authorizeUrl(authorize).searchParams.get("state") ?? "";
+    const response = await new SignJWT({ error: "access_denied", error_description: "organization_required", state })
+      .setProtectedHeader({ alg: "ES256", typ: "oauth-authz-res+jwt", kid: "test-key" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt(NOW / 1000)
+      .setExpirationTime(NOW / 1000 + 600)
+      .sign(keys.privateKey);
+    await assert.rejects(
+      client.finishLogin(`${REDIRECT}?response=${encodeURIComponent(response)}`),
+      (error: unknown) => error instanceof AuthError && error.code === "access_denied" && error.description === "organization_required",
+    );
+    assert.equal(client.getSnapshot().error?.description, "organization_required");
+  });
+
+  it("preserves appState in checkSession and does not burn cooldown when discovery fails", async () => {
+    const keys = await createSigningKeys();
+    let failDiscovery = true;
+    let authorize = "";
+    const client = clientWith(
+      async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === `${ISSUER}/.well-known/openid-configuration` && failDiscovery) {
+          throw new Error("offline");
+        }
+        return scriptedFetch(keys, {
+          tokenResponse: async () => {
+            const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+            const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+            return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+          },
+        })(input, init);
+      },
+      (url) => {
+        authorize = url;
+      },
+    );
+    await assert.rejects(client.checkSession({ appState: "/#orders" }), (error: unknown) => error instanceof AuthError && error.code === "network_error");
+    failDiscovery = false;
+    await client.checkSession({ appState: "/#orders" });
+    assert.equal(authorizeUrl(authorize).searchParams.get("prompt"), "none");
+    const result = await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal(result.appState, "/#orders");
+  });
+
+  it("C-50 deletes the DPoP key on logout even after reload before any token request", async () => {
+    const keys = await createSigningKeys();
+    const cache = memoryTokenCache();
+    const initialPair = await loadOrCreateDpopKey(CLIENT_ID);
+    const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600 });
+    const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: "n-1", accessToken: access });
+    await cache.write({
+      refreshToken: "rt-1",
+      idToken: id,
+      resources: [RESOURCE],
+      tokens: [{ audience: RESOURCE, token: access, scope: "openid profile", expiresAt: NOW + 3_600_000, tokenType: "DPoP" }],
+    });
+    const client = clientWith(scriptedFetch(keys, {}), () => {}, { tokenCache: cache });
+    await client.whenReady();
+    await client.logout();
+    const nextPair = await loadOrCreateDpopKey(CLIENT_ID);
+    assert.notEqual(nextPair.privateKey, initialPair.privateKey);
+  });
+
+  it("does not append bare issuer as a resource and uses openid token in fetchUser", async () => {
+    const keys = await createSigningKeys();
+    const myAccount = `${ISSUER}/me/`;
+    let authorize = "";
+    const authHeaders: string[] = [];
+    const client = clientWith(
+      scriptedFetch(keys, {
+        userinfo: { sub: "user-1", name: "Ada Lovelace" },
+        onCall: (url, init) => {
+          if (url === `${ISSUER}/userinfo`) {
+            authHeaders.push(new Headers(init?.headers).get("authorization") ?? "");
+          }
+        },
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, {
+            nowSec: NOW / 1000,
+            scope: "openid profile account:profile:read",
+          });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return {
+            access_token: access,
+            token_type: "Bearer",
+            refresh_token: "rt-1",
+            id_token: id,
+            scope: "openid profile account:profile:read",
+          };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { noResource: true },
+    );
+
+    await client.startLogin({ resource: myAccount, scope: "openid profile account:profile:read" });
+    assert.deepEqual(authorizeUrl(authorize).searchParams.getAll("resource"), [myAccount]);
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const user = await client.fetchUser();
+    assert.equal(user.sub, "user-1");
+    assert.equal(authHeaders.length, 1);
+    assert.equal(authHeaders[0]?.startsWith("Bearer "), true);
+
+    const noOpenidClient = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, scope: "profile" });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-2", scope: "profile" };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { resource: myAccount },
+    );
+    await noOpenidClient.startLogin({ scope: "profile" });
+    await noOpenidClient.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    await assert.rejects(
+      noOpenidClient.fetchUser(),
+      (error: unknown) => error instanceof AuthError && error.code === "insufficient_scope",
+    );
+  });
+
+  it("reports tokenType in getTokens and omits DPoP header on Bearer responses even when dpop is true", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const dpopClient = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "DPoP", refresh_token: "rt-dpop", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { dpop: true },
+    );
+    await dpopClient.startLogin();
+    await dpopClient.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal((await dpopClient.getTokens()).tokenType, "DPoP");
+
+    let apiAuth = "";
+    let apiDpop: string | null = "unexpected";
+    const bearerFallback = clientWith(
+      scriptedFetch(keys, {
+        onCall: (url, init) => {
+          if (url.startsWith(RESOURCE)) {
+            const headers = new Headers(init?.headers);
+            apiAuth = headers.get("authorization") ?? "";
+            apiDpop = headers.get("dpop");
+          }
+        },
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-bearer", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { dpop: true },
+    );
+    await bearerFallback.startLogin();
+    await bearerFallback.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal((await bearerFallback.getTokens()).tokenType, "Bearer");
+    const grant = await bearerFallback.getGrant();
+    await grant.fetch(`${RESOURCE}/orders`);
+    assert.equal(apiAuth.startsWith("Bearer "), true);
+    assert.equal(apiDpop, null);
+  });
+
+  it("enforces popup source matching, close detection, AbortSignal, timeout, and destroy", async () => {
+    const keys = await createSigningKeys();
+    const target = new EventTarget();
+    let opened = "";
+    let popupClosed = false;
+    const fakePopup = {
+      get closed() {
+        return popupClosed;
+      },
+      close() {
+        popupClosed = true;
+      },
+    };
+    const otherPopup = { closed: false, close() {} };
+
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(opened), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      () => {},
+      {
+        openWindow: (url) => {
+          opened = url;
+          return fakePopup;
+        },
+        messageTarget: target,
+        popupTimeoutMs: 1_000,
+      },
+    );
+
+    const pending = client.startLoginPopup();
+    for (let attempt = 0; opened.length === 0 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const state = authorizeUrl(opened).searchParams.get("state") ?? "";
+    let settled = false;
+    pending.then(() => { settled = true; }, () => { settled = true; });
+
+    // Same-origin message from a different source must be ignored
+    const spoofed = new MessageEvent("message", { origin: new URL(REDIRECT).origin, data: { type: "authorization_response", url: callback(state) } });
+    Object.defineProperty(spoofed, "source", { value: otherPopup });
+    target.dispatchEvent(spoofed);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(settled, false);
+
+    // Matching source resolves
+    const legitimate = new MessageEvent("message", { origin: new URL(REDIRECT).origin, data: { type: "authorization_response", url: callback(state) } });
+    Object.defineProperty(legitimate, "source", { value: fakePopup });
+    target.dispatchEvent(legitimate);
+    assert.equal((await pending).snapshot.status, "authenticated");
+
+    // Closing popup rejects with access_denied
+    popupClosed = false;
+    const closedPromise = client.startLoginPopup();
+    setTimeout(() => { popupClosed = true; }, 20);
+    await assert.rejects(closedPromise, (error: unknown) => error instanceof AuthError && error.code === "access_denied");
+
+    // AbortSignal closes popup and rejects with access_denied
+    popupClosed = false;
+    const controller = new AbortController();
+    const abortedPromise = client.startLoginPopup({ signal: controller.signal });
+    setTimeout(() => controller.abort(), 15);
+    await assert.rejects(abortedPromise, (error: unknown) => error instanceof AuthError && error.code === "access_denied");
+    assert.equal(popupClosed, true);
+
+    // Destroy rejects pending popup with client_destroyed
+    popupClosed = false;
+    const destroyedPromise = client.startLoginPopup();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    client.destroy();
+    await assert.rejects(destroyedPromise, (error: unknown) => error instanceof AuthError && error.code === "client_destroyed");
+
+    // Timeout rejects with interaction_required
+    const timeoutPopup = { closed: false, close() {} };
+    const timeoutClient = clientWith(scriptedFetch(keys, {}), () => {}, {
+      openWindow: () => timeoutPopup,
+      messageTarget: new EventTarget(),
+      popupTimeoutMs: 1_000,
+    });
+    await assert.rejects(
+      timeoutClient.startLoginPopup(),
+      (error: unknown) => error instanceof AuthError && error.code === "interaction_required",
+    );
+  });
+
+  it("ignores unauthenticated callback error responses with unknown state", async () => {
+    const keys = await createSigningKeys();
+    const client = clientWith(scriptedFetch(keys, {}), () => {});
+    await client.whenReady();
+    await assert.rejects(
+      client.finishLogin(`${REDIRECT}?error=access_denied&error_description=Fake+phishing+message&state=unknown`),
+      (error: unknown) => error instanceof AuthError && error.code === "invalid_state",
+    );
+    assert.equal(client.getSnapshot().error, null);
+  });
+
+  it("refuses sending an API resource grant token to the issuer when not explicitly allowed", async () => {
+    const keys = await createSigningKeys();
+    const client = await signedInClient(keys);
+    const grant = await client.getGrant();
+    await assert.rejects(
+      grant.fetch(`${ISSUER}/me/v1/profile`),
+      (error: unknown) => error instanceof AuthError && error.code === "invalid_target",
+    );
+  });
+
+  it("enforces dpop required, verifies cnf.jkt, and clears other-tab DPoP cache on logout", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const strictBearer = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => { authorize = url; },
+      { dpop: "required" },
+    );
+    await strictBearer.startLogin();
+    await assert.rejects(
+      strictBearer.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? "")),
+      (error: unknown) => error instanceof AuthError && error.code === "token_bound",
+    );
+
+    const wrongKey = await generateKeyPair("ES256");
+    const wrongJkt = await calculateJwkThumbprint(await exportJWK(wrongKey.publicKey), "sha256");
+    const mismatchClient = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, extra: { cnf: { jkt: wrongJkt } } });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "DPoP", refresh_token: "rt-2", id_token: id };
+        },
+      }),
+      (url) => { authorize = url; },
+      { dpop: "required" },
+    );
+    await mismatchClient.startLogin();
+    await assert.rejects(
+      mismatchClient.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? "")),
+      (error: unknown) => error instanceof AuthError && error.code === "token_bound",
+    );
+
+    const tab1 = await signedInClient(keys, undefined, memoryTokenCache());
+    const tab2 = await signedInClient(keys, undefined, memoryTokenCache());
+    const initialPair = await loadOrCreateDpopKey(CLIENT_ID);
+    await tab1.logout();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const afterPair = await loadOrCreateDpopKey(CLIENT_ID);
+    assert.notEqual(afterPair.privateKey, initialPair.privateKey);
+    assert.equal(tab2.getSnapshot().status, "anonymous");
+    tab1.destroy();
+    tab2.destroy();
+  });
+
+  it("uses authorization_signing_alg_values_supported for JARM verification", async () => {
+    const keys = await createSigningKeys();
+    const rsaKeys = await generateKeyPair("RS256");
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        discovery: {
+          id_token_signing_alg_values_supported: ["ES256", "RS256"],
+          authorization_signing_alg_values_supported: ["ES256"],
+        },
+      }),
+      (url) => { authorize = url; },
+    );
+    await client.startLogin({ responseMode: "query.jwt" });
+    const state = authorizeUrl(authorize).searchParams.get("state") ?? "";
+    const rsJarm = await new SignJWT({ code: "code-1", state })
+      .setProtectedHeader({ alg: "RS256", typ: "oauth-authz-res+jwt", kid: "test-key" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt(NOW / 1000)
+      .setExpirationTime(NOW / 1000 + 600)
+      .sign(rsaKeys.privateKey);
+    await assert.rejects(
+      client.finishLogin(`${REDIRECT}?response=${encodeURIComponent(rsJarm)}`),
+      (error: unknown) => error instanceof AuthError && error.code === "invalid_token",
+    );
+  });
+
+  it("rotates refresh token immediately when getGrant({ forceRefresh: true }) is called", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const bodies: URLSearchParams[] = [];
+    let count = 0;
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenBodies: bodies,
+        tokenResponse: async () => {
+          count += 1;
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000, expiresIn: 3600 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: `rt-${count}`, id_token: id };
+        },
+      }),
+      (url) => { authorize = url; },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const grant = await client.getGrant({ forceRefresh: true });
+    assert.equal(bodies.filter((b) => b.get("grant_type") === "refresh_token").length, 1);
+    assert.equal(grant.audience, RESOURCE);
+    const pair = await publicKeyThumbprint(await loadOrCreateDpopKey(CLIENT_ID));
+    assert.ok(pair.length > 0);
+  });
 });
 
 function clientWith(
@@ -1424,9 +1955,10 @@ function clientWith(
     readonly noCache?: boolean;
     readonly transactionStorage?: ReturnType<typeof memoryTransactionStorage>;
     readonly refreshLock?: RefreshLock;
-    readonly dpop?: boolean;
+    readonly dpop?: boolean | "required";
     readonly par?: boolean;
-    readonly openWindow?: (url: string) => void;
+    readonly openWindow?: (url: string) => { readonly closed: boolean; close(): void } | null | void;
+    readonly popupTimeoutMs?: number;
     readonly messageTarget?: EventTarget;
   } = {},
 ): AuthClient {
@@ -1445,6 +1977,7 @@ function clientWith(
     ...(overrides.dpop !== undefined ? { dpop: overrides.dpop } : {}),
     ...(overrides.par !== undefined ? { par: overrides.par } : {}),
     ...(overrides.openWindow !== undefined ? { openWindow: overrides.openWindow } : {}),
+    ...(overrides.popupTimeoutMs !== undefined ? { popupTimeoutMs: overrides.popupTimeoutMs } : {}),
     ...(overrides.messageTarget !== undefined ? { messageTarget: overrides.messageTarget } : {}),
   });
 }
