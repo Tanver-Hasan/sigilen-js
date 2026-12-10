@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `stepUp` on `getGrant` and `fetch` starts an authorize redirect when the access token lacks a scope or an API returns a step-up challenge.
+- `idTokenHint` and `claims` are sent on the authorize request. A silent check sends the current ID token as `id_token_hint`.
+- `handleFrontChannelLogout` clears the local session when the issuer opens the front-channel logout URI.
+- `onEvent` reports sign-in, refresh, step-up, and sign-out without tokens.
 - The package is a browser client. `clientSecret` is rejected.
 - Access tokens are opaque. Expiry uses `expires_in`, and scope uses the token response.
 - Refresh clears the session only for `invalid_grant`, `invalid_client`, `unauthorized_client`, or a response that does not rotate the refresh token.

@@ -15,7 +15,7 @@ import {
   type TokenCache,
   type TransactionStorage,
 } from "./storage.js";
-import type { Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, TokenSet, User } from "./types.js";
+import type { ClientEvent, Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot, StepUp, TokenSet, User } from "./types.js";
 import {
   accessTokenExpired,
   accessTokenHash,
@@ -79,6 +79,11 @@ export interface AuthClientOptions {
    * inside the leeway. Default true in a browser. There is no background timer.
    */
   readonly refreshOnWake?: boolean;
+  /**
+   * Receives `{ event, code }` for sign-in, refresh, step-up, and sign-out.
+   * The argument never contains a token, a code, or a verifier.
+   */
+  readonly onEvent?: (event: ClientEvent) => void;
 }
 
 export interface AuthClient {
@@ -98,6 +103,12 @@ export interface AuthClient {
    * an ordinary page load. Call it on every load, then render.
    */
   handleRedirect(callbackUrl?: string): Promise<LoginResult | null>;
+  /**
+   * Drop the local session when the issuer loads the front-channel logout URI
+   * (`iss`, and `sid` when this session has one). An authorization callback
+   * returns false. This does not navigate to the end-session endpoint.
+   */
+  handleFrontChannelLogout(pageUrl?: string): Promise<boolean>;
   finishLogin(callbackUrl?: string): Promise<LoginResult>;
   getGrant(request?: GrantRequest): Promise<Grant>;
   /**
@@ -112,9 +123,10 @@ export interface AuthClient {
   /**
    * Call an API with the access token. The URL must be on the resource origin,
    * or on the issuer when no resource is configured. A 401 refreshes once and
-   * retries the API once.
+   * retries the API once. Pass `stepUp` to start an authorize redirect when the
+   * retried call is a step-up challenge.
    */
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  fetch(input: RequestInfo | URL, init?: RequestInit, request?: GrantRequest): Promise<Response>;
   logout(options?: LogoutOptions): Promise<void>;
   /** Drop listeners and the logout channel. Later calls throw `client_destroyed`. */
   destroy(): void;
@@ -152,6 +164,7 @@ interface Session {
   readonly idToken?: string;
   readonly user: User | null;
   readonly authTime?: number;
+  readonly sid?: string;
   readonly resources: readonly string[];
   readonly requestedScope: string;
 }
@@ -231,6 +244,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     checkSession,
     startLoginPopup,
     handleRedirect,
+    handleFrontChannelLogout,
     finishLogin,
     getGrant,
     getTokens,
@@ -292,6 +306,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   async function authorizationUrl(login: LoginOptions): Promise<string> {
+    if (login.idTokenHint !== undefined) assertIdTokenHint(login.idTokenHint);
+    if (login.claims !== undefined) encodeClaims(login.claims);
     const metadata = await loadMetadata();
     if (metadata.codeChallengeMethods.length > 0 && !metadata.codeChallengeMethods.includes("S256")) {
       throw new AuthError("invalid_request", "This issuer does not support S256 PKCE.");
@@ -340,6 +356,9 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (login.maxAge !== undefined) params.set("max_age", String(login.maxAge));
     if (login.uiLocales !== undefined) params.set("ui_locales", assertLanguageTags(login.uiLocales));
     if (login.acrValues !== undefined) params.set("acr_values", assertAcrValues(login.acrValues));
+    const hint = login.idTokenHint ?? (login.prompt === "none" ? session.idToken : undefined);
+    if (hint !== undefined) params.set("id_token_hint", assertIdTokenHint(hint));
+    if (login.claims !== undefined) params.set("claims", encodeClaims(login.claims));
     if (login.responseMode !== undefined) params.set("response_mode", login.responseMode);
     if (details !== undefined) params.set("authorization_details", details);
     if (await useDpop(metadata)) params.set("dpop_jkt", await publicKeyThumbprint(await dpopKey()));
@@ -350,16 +369,20 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (options.par === true && metadata.pushedAuthorizationRequestEndpoint === undefined) {
       throw new AuthError("par_required", "This issuer does not publish a pushed authorization request endpoint.");
     }
+    let href: string;
     if (usePar && metadata.pushedAuthorizationRequestEndpoint !== undefined) {
       const pushed = await pushAuthorization(metadata.pushedAuthorizationRequestEndpoint, params);
       const url = new URL(metadata.authorizationEndpoint);
       url.searchParams.set("client_id", options.clientId);
       url.searchParams.set("request_uri", pushed);
-      return url.href;
+      href = url.href;
+    } else {
+      const url = new URL(metadata.authorizationEndpoint);
+      params.forEach((value, key) => url.searchParams.append(key, value));
+      href = url.href;
     }
-    const url = new URL(metadata.authorizationEndpoint);
-    params.forEach((value, key) => url.searchParams.append(key, value));
-    return url.href;
+    emit("login_started");
+    return href;
   }
 
   async function pushAuthorization(endpoint: string, params: URLSearchParams): Promise<string> {
@@ -377,6 +400,59 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       throw new AuthError("invalid_request", "The pushed authorization response expiry was not a positive number.");
     }
     return payload["request_uri"];
+  }
+
+  async function handleFrontChannelLogout(pageUrl?: string): Promise<boolean> {
+    assertLive();
+    await ready;
+    assertLive();
+    const raw = pageUrl ?? currentBrowserUrl();
+    if (raw === null) {
+      throw new AuthError("invalid_request", "Pass the page URL to handleFrontChannelLogout() outside a browser.");
+    }
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch (error) {
+      throw new AuthError("invalid_request", "The logout URL is not absolute.", { cause: error });
+    }
+    const iss = boundedParam(url, "iss", 512);
+    if (
+      iss === undefined ||
+      boundedParam(url, "code", 2048) !== undefined ||
+      boundedParam(url, "state", 256) !== undefined ||
+      boundedParam(url, "error", 64) !== undefined
+    ) {
+      return false;
+    }
+    if (iss !== issuer) throw new AuthError("invalid_request", "The logout request named a different issuer.");
+    const sid = boundedParam(url, "sid", 128);
+    if (sid !== undefined && /[\u0000-\u001f\u007f\s]/.test(sid)) {
+      throw new AuthError("invalid_request", "The logout session id was not accepted.");
+    }
+    const hasSession = session.tokens.size > 0 || session.refreshToken !== undefined;
+    if (sid !== undefined && session.sid !== sid && (session.sid !== undefined || hasSession)) return false;
+    if (!hasSession) return true;
+    const refreshToken = session.refreshToken;
+    session = emptySession();
+    await tokenCache.clear();
+    publish(null);
+    logoutChannel?.postMessage({ type: "logout" });
+    const metadata = await loadMetadata().catch(() => null);
+    if (metadata?.revocationEndpoint !== undefined && refreshToken !== undefined) {
+      const body = new URLSearchParams({
+        token: refreshToken,
+        token_type_hint: "refresh_token",
+        client_id: options.clientId,
+      });
+      await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
+    }
+    if (dpopChoice === true) {
+      dpopKeyPromise = null;
+      await deleteDpopKey(options.clientId).catch(() => undefined);
+    }
+    emit("frontchannel_logout");
+    return true;
   }
 
   async function handleRedirect(callbackUrl?: string): Promise<LoginResult | null> {
@@ -403,6 +479,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       }
       if (callback.state !== undefined) await deleteTransaction(callback.state);
       publish(code);
+      emit("login_failed", code);
       throw new AuthError(code, "Sign-in was not completed.");
     }
     if (callback.code === undefined || callback.state === undefined) {
@@ -426,10 +503,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       transaction = completed.found;
       details = completed.echoed;
     } catch (error) {
-      publish(error instanceof AuthError ? error.code : "invalid_token");
+      const code = error instanceof AuthError ? error.code : "invalid_token";
+      publish(code);
+      emit("login_failed", code);
       throw error;
     }
     publish(null);
+    emit("login_completed");
     const appState = returnableAppState(transaction.appState);
     return {
       snapshot,
@@ -455,11 +535,25 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (request.resource !== undefined) assertResource(request.resource);
     if (request.scope !== undefined) assertScope(request.scope);
     return exclusive(async () => {
-      await ensureGrant(request.resource);
+      try {
+        await ensureGrant(request.resource);
+      } catch (error) {
+        if (request.stepUp !== undefined && error instanceof AuthError && error.code === "interaction_required") {
+          await redirectForStepUp(request, undefined);
+        }
+        throw error;
+      }
       const audience = request.resource ?? session.resources[0] ?? issuer;
       const held = session.tokens.get(audience);
-      if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
+      if (held === undefined) {
+        if (request.stepUp !== undefined) await redirectForStepUp(request, undefined);
+        throw new AuthError("interaction_required", "Sign in again to continue.");
+      }
       if (request.scope !== undefined && !scopeCovers(held.scope, request.scope)) {
+        if (request.stepUp !== undefined) {
+          await redirectForStepUp(request, undefined);
+          throw new AuthError("interaction_required", "Sign in again to grant the requested scope.");
+        }
         throw new AuthError("insufficient_scope", "The access token does not include the requested scope.");
       }
       return asGrant(audience, request.allowedOrigins);
@@ -495,16 +589,22 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     return scope.length > 0 && !scope.includes(" ") && scopeCovers(held.scope, scope);
   }
 
-  async function fetchApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  async function fetchApi(input: RequestInfo | URL, init?: RequestInit, request?: GrantRequest): Promise<Response> {
     assertLive();
     const url = requestUrl(input);
     const resource = apiResourceFor(url);
+    if (request?.resource !== undefined && request.resource !== resource) {
+      throw new AuthError("invalid_target", "The access token is not for the requested resource.");
+    }
     const first = await callApi(url, init, resource);
+    if (first.status === 401 && request?.stepUp !== undefined) await maybeStepUp(first, request);
     if (first.status !== 401 || session.refreshToken === undefined) return first;
     await exclusive(async () => {
       await ensureGrant(resource, true);
     });
-    return callApi(url, init, resource);
+    const second = await callApi(url, init, resource);
+    if (second.status === 401 && request?.stepUp !== undefined) await maybeStepUp(second, request);
+    return second;
   }
 
   async function callApi(url: string, init: RequestInit | undefined, resource: string | undefined): Promise<Response> {
@@ -569,6 +669,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       dpopKeyPromise = null;
       await deleteDpopKey(options.clientId).catch(() => undefined);
     }
+    emit("logout");
     if (metadata?.endSessionEndpoint !== undefined) {
       const url = new URL(metadata.endSessionEndpoint);
       url.searchParams.set("client_id", options.clientId);
@@ -640,6 +741,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       tokens = await requestToken(metadata, body);
     } catch (error) {
       if (error instanceof AuthError && CLEAR_REFRESH.has(error.code)) forgetSession();
+      if (error instanceof AuthError) emit("refresh_failed", error.code);
       throw error;
     }
     if (tokens.refresh_token === undefined) {
@@ -651,6 +753,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       requestedScope: held?.scope ?? session.requestedScope,
       requireIdToken: false,
     });
+    emit("refresh_succeeded");
   }
 
   function audienceAllowed(resource: string, issuerUrl: string): boolean {
@@ -677,6 +780,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     let user = session.user;
     let idToken = session.idToken;
     let authTime = session.authTime;
+    let sid = session.sid;
     if (tokens.id_token !== undefined) {
       const verified = await verifyWithRotation(metadata, (keys) => verifyId(tokens.id_token as string, keys, metadata, expected.nonce));
       if (verified.accessTokenHash !== undefined && !verified.algorithm.startsWith("ML-DSA")) {
@@ -696,6 +800,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       user = verified.user;
       idToken = verified.token;
       authTime = verified.authTime ?? authTime;
+      if (verified.sid !== undefined) sid = verified.sid;
     } else if (expected.requireIdToken) {
       throw new AuthError("invalid_token", "The token response did not include an ID token.");
     }
@@ -717,6 +822,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       ...(refreshToken !== undefined ? { refreshToken } : {}),
       ...(idToken !== undefined ? { idToken } : {}),
       ...(authTime !== undefined ? { authTime } : {}),
+      ...(sid !== undefined ? { sid } : {}),
     };
     await persist();
     publish(null);
@@ -784,7 +890,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     }
     if (session.user === null && session.idToken !== undefined) {
       const verified = await verifyWithRotation(metadata, (keys) => verifyId(session.idToken as string, keys, metadata, undefined));
-      session = { ...session, user: verified.user, ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}) };
+      session = {
+        ...session,
+        user: verified.user,
+        ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}),
+        ...(verified.sid !== undefined ? { sid: verified.sid } : {}),
+      };
     }
   }
 
@@ -823,6 +934,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       ...(stored.refreshToken !== undefined ? { refreshToken: stored.refreshToken } : {}),
       ...(stored.idToken !== undefined ? { idToken: stored.idToken } : {}),
       ...(stored.authTime !== undefined ? { authTime: stored.authTime } : sameUser && session.authTime !== undefined ? { authTime: session.authTime } : {}),
+      ...(stored.sid !== undefined ? { sid: stored.sid } : sameUser && session.sid !== undefined ? { sid: session.sid } : {}),
     };
   }
 
@@ -1035,6 +1147,43 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     session = emptySession();
     void tokenCache.clear();
     publish(null);
+    emit("session_cleared");
+  }
+
+  function emit(event: string, code?: string): void {
+    options.onEvent?.({ event, ...(code !== undefined ? { code } : {}) });
+  }
+
+  async function redirectForStepUp(request: GrantRequest, challenge: StepUpChallenge | undefined): Promise<void> {
+    const extra: StepUp | undefined = typeof request.stepUp === "object" ? request.stepUp : undefined;
+    const acrValues = challenge?.acrValues ?? extra?.acrValues;
+    const maxAge = challenge?.maxAge ?? extra?.maxAge;
+    const audience = request.resource ?? session.resources[0] ?? issuer;
+    const held = session.tokens.get(audience);
+    const base = held?.scope || session.requestedScope || defaultScope;
+    const extraScope = challenge?.error === "insufficient_scope" ? (challenge.scope ?? request.scope) : request.scope;
+    const scope = extraScope === undefined ? base : unionScope(base, extraScope);
+    const resources = session.resources.length > 0 ? session.resources : configuredResources;
+    emit("step_up");
+    await begin(
+      {
+        scope,
+        prompt: acrValues !== undefined || maxAge !== undefined ? "login" : "consent",
+        ...(resources.length > 0 ? { resource: resources } : {}),
+        ...(acrValues !== undefined ? { acrValues } : {}),
+        ...(maxAge !== undefined ? { maxAge } : {}),
+        ...(extra?.appState !== undefined ? { appState: extra.appState } : {}),
+        ...(session.idToken !== undefined ? { idTokenHint: session.idToken } : {}),
+      },
+      navigate,
+    );
+  }
+
+  async function maybeStepUp(response: Response, request: GrantRequest): Promise<void> {
+    const challenge = await readStepUpChallenge(response);
+    if (challenge === null) return;
+    await redirectForStepUp(request, challenge);
+    throw new AuthError("interaction_required", "Sign in again to satisfy the API challenge.");
   }
 
   async function persist(): Promise<void> {
@@ -1048,6 +1197,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       ...(session.refreshToken !== undefined ? { refreshToken: session.refreshToken } : {}),
       ...(session.idToken !== undefined ? { idToken: session.idToken } : {}),
       ...(session.authTime !== undefined ? { authTime: session.authTime } : {}),
+      ...(session.sid !== undefined ? { sid: session.sid } : {}),
       ...(session.resources.length > 0 ? { resources: session.resources, resource: session.resources[0] } : {}),
       ...(session.requestedScope.length > 0 ? { scope: primary?.scope ?? session.requestedScope } : {}),
       ...(list.length > 0
@@ -1279,6 +1429,127 @@ function assertAuthAge(authTime: number | undefined, maxAge: number, nowMs: numb
   const nowSec = Math.floor(nowMs / 1000);
   if (authTime > nowSec + skewSeconds) throw new AuthError("invalid_token", "The ID token auth_time is in the future.");
   if (nowSec - skewSeconds > authTime + maxAge) throw new AuthError("login_required", "The sign-in is older than max_age.");
+}
+
+interface StepUpChallenge {
+  readonly error: string;
+  readonly acrValues?: string;
+  readonly maxAge?: number;
+  readonly scope?: string;
+}
+
+const STEP_UP_ERRORS = new Set(["insufficient_user_authentication", "unmet_authentication_requirements", "insufficient_scope"]);
+
+async function readStepUpChallenge(response: Response): Promise<StepUpChallenge | null> {
+  const fromHeader = challengeFromAuthenticate(response.headers.get("www-authenticate"));
+  if (fromHeader !== null) return fromHeader;
+  let payload: unknown;
+  try {
+    payload = await response.clone().json();
+  } catch {
+    return null;
+  }
+  if (!isRecord(payload) || typeof payload["error"] !== "string" || !STEP_UP_ERRORS.has(payload["error"])) return null;
+  const maxAge = payload["max_age"];
+  if (maxAge !== undefined && (typeof maxAge !== "number" || !Number.isInteger(maxAge) || maxAge < 0)) {
+    throw new AuthError("invalid_request", "The step-up challenge max_age was not an integer.");
+  }
+  return acceptChallenge({
+    error: payload["error"],
+    ...(typeof payload["acr_values"] === "string" ? { acrValues: payload["acr_values"] } : {}),
+    ...(typeof maxAge === "number" ? { maxAge } : {}),
+    ...(typeof payload["scope"] === "string" ? { scope: payload["scope"] } : {}),
+  });
+}
+
+function challengeFromAuthenticate(header: string | null): StepUpChallenge | null {
+  if (header === null) return null;
+  const error = quotedParam(header, "error");
+  if (error === undefined || !STEP_UP_ERRORS.has(error)) return null;
+  const maxAgeRaw = quotedParam(header, "max_age");
+  if (maxAgeRaw !== undefined && !/^\d+$/.test(maxAgeRaw)) {
+    throw new AuthError("invalid_request", "The step-up challenge max_age was not an integer.");
+  }
+  const acrValues = quotedParam(header, "acr_values");
+  const scope = quotedParam(header, "scope");
+  return acceptChallenge({
+    error,
+    ...(acrValues !== undefined ? { acrValues } : {}),
+    ...(maxAgeRaw !== undefined ? { maxAge: Number(maxAgeRaw) } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+  });
+}
+
+function acceptChallenge(value: StepUpChallenge): StepUpChallenge {
+  if (value.scope !== undefined) assertScope(value.scope);
+  return {
+    error: value.error,
+    ...(value.acrValues !== undefined ? { acrValues: assertAcrValues(value.acrValues) } : {}),
+    ...(value.maxAge !== undefined ? { maxAge: assertMaxAge(value.maxAge) } : {}),
+    ...(value.scope !== undefined ? { scope: value.scope } : {}),
+  };
+}
+
+function quotedParam(header: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|[\\s,])${name}="([^"]*)"`, "i").exec(header);
+  const value = match?.[1];
+  if (value === undefined || value.length === 0 || value.length > 512) return undefined;
+  return value;
+}
+
+function assertIdTokenHint(value: string): string {
+  if (value.length === 0 || value.length > 4096 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) {
+    throw new AuthError("invalid_request", "idTokenHint must be a JWT.");
+  }
+  return value;
+}
+
+function encodeClaims(value: Readonly<Record<string, unknown>>): string {
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.some((key) => key !== "userinfo" && key !== "id_token")) {
+    throw new AuthError("invalid_request", "claims may only contain userinfo and id_token.");
+  }
+  for (const key of keys) {
+    const section = value[key];
+    if (!isRecord(section)) throw new AuthError("invalid_request", "claims must be a JSON object.");
+    assertJsonValue(section, 0);
+  }
+  const json = JSON.stringify(value);
+  if (json.length > 4096) throw new AuthError("invalid_request", "claims is too large.");
+  return json;
+}
+
+function assertJsonValue(value: unknown, depth: number): void {
+  if (depth > 6) throw new AuthError("invalid_request", "claims is too deep.");
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new AuthError("invalid_request", "claims must be JSON.");
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) assertJsonValue(item, depth + 1);
+    return;
+  }
+  if (isRecord(value)) {
+    for (const item of Object.values(value)) assertJsonValue(item, depth + 1);
+    return;
+  }
+  throw new AuthError("invalid_request", "claims must be JSON.");
+}
+
+function unionScope(granted: string, required: string): string {
+  const scopes: string[] = [];
+  for (const scope of `${granted} ${required}`.split(" ")) {
+    if (scope.length > 0 && !scopes.includes(scope)) scopes.push(scope);
+  }
+  const joined = scopes.join(" ");
+  assertScope(joined);
+  return joined;
+}
+
+function assertMaxAge(value: number): number {
+  if (!Number.isInteger(value) || value < 0) throw new AuthError("invalid_request", "maxAge must be a non-negative integer.");
+  return value;
 }
 
 function assertLanguageTags(value: string): string {

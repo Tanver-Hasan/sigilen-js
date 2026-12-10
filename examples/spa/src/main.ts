@@ -13,6 +13,7 @@ import {
 const CONFIG_KEY = "verifyx.example.config";
 const BAG_KEY = "marlow.bag";
 const PLACED_KEY = "marlow.orders";
+const VIEW_KEY = "marlow.view";
 
 interface AppConfig {
   readonly issuer: string;
@@ -114,17 +115,35 @@ document.querySelector("#sign-out")?.addEventListener("click", () => {
   void client?.logout({ returnTo: fields.redirect.value });
 });
 
+document.querySelector("#check-session")?.addEventListener("click", () => {
+  void checkSession();
+});
+
+document.querySelector("#step-up")?.addEventListener("click", () => {
+  void askForScope();
+});
+
 const initial = saved ?? null;
 if (initial !== null) {
   client = openClient(initial);
-  void client.handleRedirect(location.href).then((result) => {
-    if (result?.snapshot.status === "authenticated") showSession(client as AuthClient);
+  const active = client;
+  void active.handleFrontChannelLogout(location.href).then((cleared) => {
+    if (cleared) {
+      showSignedOut();
+      return null;
+    }
+    return active.handleRedirect(location.href);
+  }).then((result) => {
+    restoreView();
+    if (result?.snapshot.status === "authenticated") showSession(active);
   }).catch((error: unknown) => {
     showFormError(error);
   });
   if (client.getSnapshot().status === "authenticated") showSession(client);
   client.subscribe(() => {
-    if (client?.getSnapshot().status === "authenticated") showSession(client);
+    const status = client?.getSnapshot().status;
+    if (status === "authenticated" && client !== null) showSession(client);
+    if (status === "anonymous") showSignedOut();
   });
 }
 
@@ -135,10 +154,48 @@ installCopy();
 async function start(config: AppConfig): Promise<void> {
   try {
     client = openClient(config);
-    await client.startLogin();
+    rememberView();
+    await client.startLogin({
+      claims: {
+        userinfo: { email: { essential: true }, name: null },
+        id_token: { auth_time: { essential: true } },
+      },
+    });
   } catch (error) {
     setSigningIn(false);
     showFormError(error);
+  }
+}
+
+async function checkSession(): Promise<void> {
+  if (client === null) return;
+  rememberView();
+  text("#account-note", "");
+  try {
+    await client.checkSession();
+  } catch (error) {
+    text("#account-note", message(error));
+  }
+}
+
+async function askForScope(): Promise<void> {
+  if (client === null) return;
+  const scope = requiredInput("extra-scope").value.trim();
+  if (scope.length === 0 || scope.includes(" ")) {
+    text("#account-note", "Enter one scope.");
+    return;
+  }
+  if (client.hasScope(scope)) {
+    text("#account-note", "This sign-in already includes that scope.");
+    return;
+  }
+  rememberView();
+  text("#account-note", "");
+  try {
+    await client.getGrant({ scope, stepUp: { appState: appPath() } });
+  } catch (error) {
+    if (error instanceof AuthError && error.code === "interaction_required") return;
+    text("#account-note", message(error));
   }
 }
 
@@ -151,6 +208,10 @@ function openClient(config: AppConfig): AuthClient {
     ...(config.resource.length > 0 ? { resource: config.resource } : {}),
     tokenCache: config.storage === "session" ? sessionTokenCache() : memoryTokenCache(),
     fetch: tenantFetch(config.issuer),
+    onEvent: (event) => {
+      const line = event.code === undefined ? event.event : `${event.event} (${event.code})`;
+      text("#session-activity", line);
+    },
   });
 }
 
@@ -174,6 +235,16 @@ function showSession(auth: AuthClient): void {
   const view = viewFromHash();
   if (view === "orders") void renderOrders();
   if (view === "account") void renderAccount(auth.getSnapshot());
+}
+
+function showSignedOut(): void {
+  who.hidden = true;
+  signInBar.hidden = false;
+  signOut.hidden = true;
+  setSigningIn(false);
+  const view = viewFromHash();
+  if (view === "orders") void renderOrders();
+  if (view === "account") showAccountGuest();
 }
 
 function showView(view: View, moveFocus: boolean): void {
@@ -227,7 +298,7 @@ async function loadRemoteOrders(auth: AuthClient): Promise<Line[] | null> {
   const url = import.meta.env.VITE_VERIFYX_API ?? (config.resource.length > 0 ? config.resource : "");
   if (url.length === 0) return null;
   try {
-    const response = await auth.fetch(url);
+    const response = await auth.fetch(url, undefined, { stepUp: { appState: appPath() } });
     if (!response.ok) return null;
     return linesFromJson(await response.json());
   } catch {
@@ -565,6 +636,27 @@ function isLine(value: unknown): value is Line {
 
 function writeLines(key: string, lines: readonly Line[]): void {
   sessionStorage.setItem(key, JSON.stringify(lines));
+}
+
+function rememberView(): void {
+  sessionStorage.setItem(VIEW_KEY, viewFromHash());
+}
+
+function restoreView(): void {
+  if (location.hash !== "" && location.hash !== "#") return;
+  const saved = sessionStorage.getItem(VIEW_KEY);
+  if (saved !== "shop" && saved !== "orders" && saved !== "account") return;
+  history.replaceState(null, "", `#${saved}`);
+  showView(saved, false);
+}
+
+function appPath(): string {
+  try {
+    const path = new URL(fields.redirect.value).pathname;
+    return path.startsWith("/") ? path : "/";
+  } catch {
+    return "/";
+  }
 }
 
 function viewFromHash(): View {

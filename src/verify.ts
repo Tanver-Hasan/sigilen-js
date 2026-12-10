@@ -30,6 +30,8 @@ export interface VerifiedIdToken {
   readonly accessTokenHash?: string;
   /** Seconds since the epoch, from the `auth_time` claim. */
   readonly authTime?: number;
+  /** Session id from the `sid` claim, when the issuer sent one. */
+  readonly sid?: string;
 }
 
 export async function verifyAccessToken(
@@ -109,6 +111,10 @@ export async function verifyIdToken(
   if (authTime !== undefined && (typeof authTime !== "number" || !Number.isInteger(authTime))) {
     throw new AuthError("invalid_token", "The ID token auth_time was not an integer.");
   }
+  const sid = payload["sid"];
+  if (sid !== undefined && !isSessionId(sid)) {
+    throw new AuthError("invalid_token", "The ID token sid was not accepted.");
+  }
   const alg = protectedHeader.alg;
   if (typeof alg !== "string") {
     throw new AuthError("invalid_token", "The ID token did not name a signing algorithm.");
@@ -120,6 +126,7 @@ export async function verifyIdToken(
     algorithm: alg,
     ...(typeof accessTokenHash === "string" ? { accessTokenHash } : {}),
     ...(typeof authTime === "number" ? { authTime } : {}),
+    ...(typeof sid === "string" ? { sid } : {}),
   };
 }
 
@@ -331,6 +338,10 @@ function stringClaim(source: object, claim: string, key: string): Record<string,
 function booleanClaim(source: object, claim: string, key: string): Record<string, boolean> {
   const value = (source as Record<string, unknown>)[claim];
   return typeof value === "boolean" ? { [key]: value } : {};
+}
+
+function isSessionId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f\s]/.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

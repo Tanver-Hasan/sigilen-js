@@ -63,6 +63,12 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **UserInfo is a copy of known claims.** `fetchUser()` returns `sub`, name, email, and phone claims. It drops every other field so a surprising claim is not treated as application state.
 
+**A wider grant is a new authorize redirect.** `getGrant` still throws `insufficient_scope` when the access token lacks a scope. `stepUp` starts an authorize redirect for that scope, or for an API `401` whose challenge is `insufficient_user_authentication`, `unmet_authentication_requirements`, or `insufficient_scope`. The redirect carries `id_token_hint` when this session has an ID token. `prompt=none` sends that hint on its own. `claims` accepts only the OpenID Connect `userinfo` and `id_token` members, so it cannot replace `response_type`.
+
+**Front-channel logout clears this client only.** `handleFrontChannelLogout` requires `iss` to be the configured issuer. A `sid` that does not match the ID token's `sid` does nothing. The call revokes the refresh token and does not navigate to the end-session endpoint, because the issuer already started logout. `onEvent` is the logging hook from the client contract: `{ event, code }`, and nothing secret.
+
+**A lost refresh response is not retried.** The contract says a public refresh token is sent once. A reuse grace would need a contract change before this client could present the same token again.
+
 ## Gaps closed after a second comparison
 
 [oauth4webapi](https://github.com/panva/oauth4webapi) is the strict reading of the current RFCs. Auth0 SPA JS, Entra MSAL, Okta Auth JS, and oidc-client-ts each add a session on top of that. These are the gaps that comparison found in this client, and what changed:

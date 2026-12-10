@@ -37,13 +37,31 @@ export interface SessionSnapshot {
   readonly error: ClientError | null;
 }
 
+/** What an authorize redirect should ask for when the current grant is not enough. */
+export interface StepUp {
+  /** Sent as `acr_values` when the API challenge does not name one. */
+  readonly acrValues?: string;
+  /** Sent as `max_age` when the API challenge does not name one. */
+  readonly maxAge?: number;
+  /** Same-origin path returned from {@link AuthClient.finishLogin}. */
+  readonly appState?: string;
+}
+
 export interface GrantRequest {
   /** RFC 8707 resource indicator. Omit to use the resource from sign-in, or the issuer. */
   readonly resource?: string;
-  /** Each scope must already be on the access token. This client does not ask for a wider grant. */
+  /**
+   * Each scope must already be on the access token, unless `stepUp` is set.
+   * With `stepUp`, a missing scope starts an authorize redirect.
+   */
   readonly scope?: string;
   /** Origins that may receive this audience's token when the audience is not that origin. */
   readonly allowedOrigins?: readonly string[];
+  /**
+   * Start an authorize redirect when this grant lacks the scope, or when an API
+   * answers 401 with a step-up challenge. `true` uses the challenge as-is.
+   */
+  readonly stepUp?: boolean | StepUp;
 }
 
 /**
@@ -77,6 +95,16 @@ export interface LoginOptions {
   readonly uiLocales?: string;
   /** Space-separated Authentication Context Class References. Sent as `acr_values`. */
   readonly acrValues?: string;
+  /**
+   * Sent as `id_token_hint`. When `prompt` is `none` and this is omitted, the
+   * current ID token is sent.
+   */
+  readonly idTokenHint?: string;
+  /**
+   * OpenID Connect claims request. Only `userinfo` and `id_token` are sent,
+   * as the `claims` parameter.
+   */
+  readonly claims?: Readonly<Record<string, unknown>>;
   /** Returned from {@link AuthClient.finishLogin}. A route, not a token. Max 512 characters. */
   readonly appState?: string;
   readonly scope?: string;
@@ -98,4 +126,10 @@ export interface LoginResult {
 export interface LogoutOptions {
   /** Must already be registered as a post-logout redirect URI. */
   readonly returnTo?: string;
+}
+
+/** App-supplied log line. It never contains a token, a code, or a verifier. */
+export interface ClientEvent {
+  readonly event: string;
+  readonly code?: string;
 }

@@ -75,6 +75,30 @@ Public clients: VerifyX cancels the refresh token it just received and returns a
 
 `appState` has to be a same-origin path such as `/orders`. `safeReturnTo` turns anything else into `/`.
 
+## Step-up
+
+`getGrant({ scope: "orders.admin" })` throws `insufficient_scope` when the access token does not include that scope. Pass `stepUp` to start an authorize redirect instead. The promise rejects with `interaction_required` after `navigate` runs. Finish it with `handleRedirect` on the way back.
+
+```ts
+await auth.getGrant({ scope: "orders.admin", stepUp: { appState: "/orders" } });
+```
+
+`auth.fetch(url, init, { stepUp: { appState: "/orders" } })` does the same when the API answers 401 with `insufficient_user_authentication`, `unmet_authentication_requirements`, or `insufficient_scope`. The challenge's `acr_values` and `max_age` are sent on the authorize request, with `prompt=login`. A 401 that is only an expired access token still refreshes once and does not redirect.
+
+`idTokenHint` is sent as `id_token_hint`. A silent check (`checkSession`, or `prompt: "none"`) sends the current ID token when you omit it. `claims` is the OpenID Connect claims request and may only contain `userinfo` and `id_token`.
+
+## Front-channel logout
+
+Call this on the page you register as the client's front-channel logout URI, before `handleRedirect`:
+
+```ts
+const cleared = await auth.handleFrontChannelLogout(window.location.href);
+```
+
+`iss` must be this client's issuer. When the current ID token has `sid`, a different `sid` leaves the session in place. An authorization callback (`code` or `state`) returns false. The local session is cleared and the refresh token is revoked. The browser is not sent to the end-session endpoint.
+
+`onEvent` receives `{ event, code }` for sign-in, refresh, step-up, and sign-out. It does not receive tokens.
+
 ## Defaults that fail closed
 
 - S256 PKCE on every sign-in. The implicit grant is rejected.
@@ -101,7 +125,7 @@ npm install --prefix examples/spa
 npm run dev --prefix examples/spa
 ```
 
-Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Account shows the profile, the claims, and the tokens for that sign-in. The session snapshot still does not contain a token.
+Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Account shows the profile, the claims, and the tokens for that sign-in. Check session sends the current ID token as a hint. Ask for this scope starts a step-up redirect. Orders follows an API step-up challenge. The line under the title is the latest `onEvent` value, with no token. The session snapshot still does not contain a token.
 
 ## Develop
 

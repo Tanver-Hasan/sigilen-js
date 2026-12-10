@@ -1184,6 +1184,212 @@ describe("createAuthClient", () => {
     assert.equal((await pending).snapshot.status, "authenticated");
   });
 
+  it("sends id_token_hint and claims on the authorize request", async () => {
+    const keys = await createSigningKeys();
+    let authorize = "";
+    const client = clientWith(scriptedFetch(keys, {}), (url) => {
+      authorize = url;
+    });
+    const hint = await signIdToken(keys, { nowSec: NOW / 1000, nonce: "hint-nonce", accessToken: "access-token" });
+    await client.startLogin({
+      idTokenHint: hint,
+      claims: { id_token: { acr: { essential: true } }, userinfo: { email: null } },
+    });
+    const params = authorizeUrl(authorize).searchParams;
+    assert.equal(params.get("id_token_hint"), hint);
+    assert.deepEqual(JSON.parse(params.get("claims") ?? ""), {
+      id_token: { acr: { essential: true } },
+      userinfo: { email: null },
+    });
+  });
+
+  it("refuses a claims request that is not userinfo or id_token", async () => {
+    const client = clientWith(async () => new Response(null, { status: 500 }));
+    await assert.rejects(client.startLogin({ claims: { response_type: { value: "token" } } }), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_request";
+    });
+  });
+
+  it("sends the current ID token as id_token_hint for a silent check", async () => {
+    const keys = await createSigningKeys();
+    const urls: string[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        urls.push(url);
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const idToken = (await client.getTokens()).idToken;
+    await client.checkSession();
+    const silent = urls[urls.length - 1];
+    if (silent === undefined) throw new Error("missing silent redirect");
+    assert.equal(authorizeUrl(silent).searchParams.get("prompt"), "none");
+    assert.equal(authorizeUrl(silent).searchParams.get("id_token_hint"), idToken);
+  });
+
+  it("starts an authorize redirect when step-up asks for a wider scope", async () => {
+    const keys = await createSigningKeys();
+    const urls: string[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        urls.push(url);
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    await assert.rejects(client.getGrant({ scope: "orders.admin" }), (error: unknown) => {
+      return error instanceof AuthError && error.code === "insufficient_scope";
+    });
+    assert.equal(urls.length, 1);
+    await assert.rejects(client.getGrant({ scope: "orders.admin", stepUp: { appState: "/orders" } }), (error: unknown) => {
+      return error instanceof AuthError && error.code === "interaction_required";
+    });
+    const stepUp = urls[urls.length - 1];
+    if (stepUp === undefined) throw new Error("missing step-up redirect");
+    const params = authorizeUrl(stepUp).searchParams;
+    assert.equal(params.get("prompt"), "consent");
+    assert.equal(params.get("scope")?.includes("orders.admin"), true);
+    assert.equal(params.get("scope")?.includes("openid"), true);
+    assert.equal(params.get("id_token_hint"), (await client.getTokens()).idToken);
+    const result = await client.finishLogin(callback(params.get("state") ?? ""));
+    assert.equal(result.appState, "/orders");
+  });
+
+  it("starts a stronger sign-in when an API returns a step-up challenge", async () => {
+    const keys = await createSigningKeys();
+    const urls: string[] = [];
+    let authorize = "";
+    let refreshes = 0;
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async (body) => {
+          if (body.get("grant_type") === "refresh_token") refreshes += 1;
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+        api: () =>
+          new Response(null, {
+            status: 401,
+            headers: {
+              "www-authenticate":
+                'Bearer error="insufficient_user_authentication", error_description="A stronger or more recent authentication is required", acr_values="urn:verifyx:aal:2", max_age="300"',
+            },
+          }),
+      }),
+      (url) => {
+        urls.push(url);
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    const plain = await client.fetch(`${RESOURCE}/orders`);
+    assert.equal(plain.status, 401);
+    assert.equal(refreshes, 1);
+    await assert.rejects(client.fetch(`${RESOURCE}/orders`, undefined, { stepUp: { appState: "/orders" } }), (error: unknown) => {
+      return error instanceof AuthError && error.code === "interaction_required";
+    });
+    assert.equal(refreshes, 1);
+    const stepUp = urls[urls.length - 1];
+    if (stepUp === undefined) throw new Error("missing step-up redirect");
+    const params = authorizeUrl(stepUp).searchParams;
+    assert.equal(params.get("prompt"), "login");
+    assert.equal(params.get("acr_values"), "urn:verifyx:aal:2");
+    assert.equal(params.get("max_age"), "300");
+    assert.equal(client.getSnapshot().status, "authenticated");
+  });
+
+  it("clears the session on a front-channel logout for this issuer and session", async () => {
+    const keys = await createSigningKeys();
+    const urls: string[] = [];
+    let authorize = "";
+    const revoked: string[] = [];
+    const client = clientWith(
+      scriptedFetch(keys, {
+        onCall: (url) => {
+          if (url === `${ISSUER}/revoke`) revoked.push(url);
+        },
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, {
+            nowSec: NOW / 1000,
+            nonce: nonceFrom(authorize),
+            accessToken: access,
+            extra: { sid: "sess-1" },
+          });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        urls.push(url);
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.equal(await client.handleFrontChannelLogout(callback(authorizeUrl(authorize).searchParams.get("state") ?? "")), false);
+    assert.equal(client.getSnapshot().status, "authenticated");
+    await assert.rejects(client.handleFrontChannelLogout(`${REDIRECT}?iss=${encodeURIComponent("https://other.example")}`), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_request";
+    });
+    assert.equal(client.getSnapshot().status, "authenticated");
+    assert.equal(await client.handleFrontChannelLogout(`${REDIRECT}?iss=${encodeURIComponent(ISSUER)}&sid=other-session`), false);
+    assert.equal(client.getSnapshot().status, "authenticated");
+    assert.equal(await client.handleFrontChannelLogout(`${REDIRECT}?iss=${encodeURIComponent(ISSUER)}&sid=sess-1`), true);
+    assert.equal(client.getSnapshot().status, "anonymous");
+    assert.equal(revoked.length, 1);
+    assert.equal(urls.some((url) => url.includes("/logout")), false);
+    await assert.rejects(client.getGrant(), (error: unknown) => error instanceof AuthError && error.code === "interaction_required");
+  });
+
+  it("reports sign-in events without tokens", async () => {
+    const keys = await createSigningKeys();
+    const events: { event: string; code?: string }[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+      { onEvent: (event) => events.push(event) },
+    );
+    await client.startLogin();
+    await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+    assert.deepEqual(
+      events.map((event) => event.event),
+      ["login_started", "login_completed"],
+    );
+    const serialized = JSON.stringify(events);
+    assert.equal(serialized.includes("rt-1"), false);
+    assert.equal(serialized.includes("eyJ"), false);
+  });
+
   it("C-51 stops delivering events after destroy", async () => {
     const keys = await createSigningKeys();
     const first = await signedInClient(keys);
@@ -1212,6 +1418,7 @@ function clientWith(
     readonly par?: boolean;
     readonly openWindow?: (url: string) => void;
     readonly messageTarget?: EventTarget;
+    readonly onEvent?: AuthClientOptions["onEvent"];
   } = {},
 ): AuthClient {
   return createAuthClient({
@@ -1230,6 +1437,7 @@ function clientWith(
     ...(overrides.par !== undefined ? { par: overrides.par } : {}),
     ...(overrides.openWindow !== undefined ? { openWindow: overrides.openWindow } : {}),
     ...(overrides.messageTarget !== undefined ? { messageTarget: overrides.messageTarget } : {}),
+    ...(overrides.onEvent !== undefined ? { onEvent: overrides.onEvent } : {}),
   });
 }
 

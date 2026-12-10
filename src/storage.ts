@@ -28,6 +28,8 @@ export interface StoredSession {
   readonly scope?: string;
   readonly expiresAt?: number;
   readonly authTime?: number;
+  /** Session id from the ID token `sid` claim. */
+  readonly sid?: string;
 }
 
 export interface TokenCache {
@@ -118,6 +120,7 @@ function parseStoredSession(raw: string): StoredSession | null {
   const tokens = storedTokens(parsed["tokens"]);
   const expiresAt = typeof parsed["expiresAt"] === "number" && Number.isFinite(parsed["expiresAt"]) ? parsed["expiresAt"] : undefined;
   const authTime = typeof parsed["authTime"] === "number" && Number.isInteger(parsed["authTime"]) ? parsed["authTime"] : undefined;
+  const sid = sessionId(parsed["sid"]);
   if (accessToken === undefined && refreshToken === undefined && (tokens === undefined || tokens.length === 0)) return null;
   return {
     ...(accessToken !== undefined ? { accessToken } : {}),
@@ -129,6 +132,7 @@ function parseStoredSession(raw: string): StoredSession | null {
     ...(scope !== undefined ? { scope } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(authTime !== undefined ? { authTime } : {}),
+    ...(sid !== undefined ? { sid } : {}),
   };
 }
 
@@ -151,6 +155,11 @@ function storedTokens(value: unknown): readonly StoredAccessToken[] | undefined 
     tokens.push({ audience, token, scope, expiresAt, ...(tokenType !== undefined ? { tokenType } : {}) });
   }
   return tokens;
+}
+
+function sessionId(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128 || /[\u0000-\u001f\u007f\s]/.test(value)) return undefined;
+  return value;
 }
 
 function boundedString(value: unknown, max: number): string | undefined {
