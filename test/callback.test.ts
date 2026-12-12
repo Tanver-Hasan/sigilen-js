@@ -21,7 +21,7 @@ describe("isAuthorizationCallback", () => {
     assert.equal(isAuthorizationCallback("https://app.example/callback#access_token=abc&token_type=Bearer"), true);
   });
 
-  it("removes the authorization response and leaves the rest of the URL", () => {
+  it("C-05 removes the authorization response and leaves the rest of the URL", () => {
     assert.equal(
       withoutAuthorizationResponse("https://app.example/callback?code=abc&state=xyz&iss=https%3A%2F%2Fauth.example&tab=open"),
       "https://app.example/callback?tab=open",

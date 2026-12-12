@@ -123,10 +123,11 @@ Same capabilities and the same meaning on every platform, in that platform's nam
 | Sign-out | `logout({ returnTo })` | `logout(activity, returnTo)` | `logout(returnTo:) async` |
 | Session state | `subscribe` / `getSnapshot` (no tokens) | `StateFlow<SessionSnapshot>` | `AsyncStream<SessionSnapshot>` / `@Observable` |
 | Dispose | `destroy()` | `close()` | `invalidate()` |
+| My Account | `account` on `{issuer}/me/` | same methods | same methods |
 
 ## 12. Conformance scenarios
 
-Every SDK has at least one automated test per scenario that applies to it. **The test name starts with the scenario ID** (`C-31 two holders share one refresh`), so CI and reviewers can find it. A PR that changes behavior lists the IDs it covers. "Tracked in" names the `verifyx-js` issue that brings the browser core into line (written in full, so the link works from every SDK repository). An empty cell means it already conforms.
+Every SDK has at least one automated test per scenario that applies to it. **The test name starts with the scenario ID** (`C-31 two holders share one refresh`), so CI and reviewers can find it. A PR that changes behavior lists the IDs it covers. "Tracked in" names the `verifyx-js` issue that brings the browser core into line. An empty cell means it already conforms.
 
 | ID | Scenario | Applies to | Tracked in |
 | --- | --- | --- | --- |
@@ -135,36 +136,47 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-03 | Callback `iss` mismatch refused; missing `iss` refused when advertised | all | |
 | C-04 | Implicit fragment → `implicit_grant_disabled` | browser | |
 | C-05 | Code and state removed from history, intent or URL after the callback | all | |
-| C-06 | PAR required → PAR flow (or `par_required` before navigating) | all | Tanver-Hasan/verifyx-js#9 |
-| C-07 | Absolute, `//` or `javascript:` return path refused | all | Tanver-Hasan/verifyx-js#5 |
+| C-06 | PAR required → PAR flow (or `par_required` before navigating) | all | |
+| C-07 | Absolute, `//` or `javascript:` return path refused | all | |
 | C-08 | Native sign-in uses the system browser, never a WebView | native | |
-| C-10 | ID token `iss`, `aud`, `exp` and `nonce` checked; an algorithm outside the allow-list refused | all | Tanver-Hasan/verifyx-js#4 |
-| C-11 | Multi-`aud` ID token without `azp`, or with a wrong `azp`, refused | all | Tanver-Hasan/verifyx-js#4 |
+| C-09 | Authorize request sends `organization`, `connection`, `database`, `display`, `id_token_hint`, and `claims`, including through PAR. A caller-supplied `response_type` does not replace `code` | all | |
+| C-10 | ID token `iss`, `aud`, `exp` and `nonce` checked; an algorithm outside the allow-list refused | all | |
+| C-11 | Multi-`aud` ID token without `azp`, or with a wrong `azp`, refused | all | |
 | C-12 | `max_age` sent → `auth_time` required and recent enough | all | |
-| C-13 | `at_hash` checked; ML-DSA-65 unsupported → `unsupported_alg` | all | Tanver-Hasan/verifyx-js#4 |
-| C-14 | Unknown `kid` → one JWKS re-fetch, used for both tokens, with a cooldown | signature-verifying | Tanver-Hasan/verifyx-js#11 |
-| C-15 | Refresh ID token for another `sub` or `auth_time` → `invalid_token`, user unchanged | all | Tanver-Hasan/verifyx-js#13 |
+| C-13 | `at_hash` checked; ML-DSA-65 unsupported → `unsupported_alg` | all | |
+| C-14 | Unknown `kid` → one JWKS re-fetch, used for both tokens, with a cooldown | signature-verifying | |
+| C-15 | Refresh ID token for another `sub` or `auth_time` → `invalid_token`, user unchanged | all | |
+| C-16 | `organization` is not sent on refresh. `org_id`, `org_name`, and `org_roles` are on the token claim maps and the typed organization read, and absent from `fetchUser()` | all | |
+| C-17 | An authorize error description of `organization_required` is surfaced on the error | all | |
 | C-20 | Missing `token_type` refused; non-Bearer refused unless DPoP is on | all | |
-| C-21 | Opaque access token works; expiry from `expires_in`; client clock 10 min off causes no loop or failure | all | Tanver-Hasan/verifyx-js#16 |
+| C-21 | Opaque access token works; expiry from `expires_in`; client clock 10 min off causes no loop or failure | all | |
 | C-30 | Parallel token requests in one process → one refresh | all | |
-| C-31 | Two holders sharing storage (tabs, app and extension, processes) → one refresh, both end on the new refresh token | all | Tanver-Hasan/verifyx-js#12 |
+| C-31 | Two holders sharing storage (tabs, app and extension, processes) → one refresh, both end on the new refresh token | all | |
 | C-32 | Public client, refresh without a new refresh token → session cleared | all | |
-| C-33 | `invalid_grant` → session and storage cleared | all | Tanver-Hasan/verifyx-js#2 |
-| C-34 | `invalid_target`, `invalid_scope`, network, timeout, 5xx → session kept, error surfaced | all | Tanver-Hasan/verifyx-js#2 |
-| C-35 | Startup restore while offline or with discovery down → stored session kept, later recovers | all | Tanver-Hasan/verifyx-js#3 |
-| C-36 | Startup restore with an expired access token → refresh under the shared lock | all | Tanver-Hasan/verifyx-js#3 |
-| C-37 | Several resources at sign-in → one cached token per audience, reused while fresh | all | Tanver-Hasan/verifyx-js#17 |
-| C-40 | A grant handle never sends a token for another audience | all | Tanver-Hasan/verifyx-js#14 |
-| C-41 | Cross-origin request refused, and the network is not called | all | Tanver-Hasan/verifyx-js#14 |
+| C-33 | `invalid_grant` → session and storage cleared | all | |
+| C-34 | `invalid_target`, `invalid_scope`, network, timeout, 5xx → session kept, error surfaced | all | |
+| C-35 | Startup restore while offline or with discovery down → stored session kept, later recovers | all | |
+| C-36 | Startup restore with an expired access token → refresh under the shared lock | all | |
+| C-37 | Several resources at sign-in → one cached token per audience, reused while fresh | all | |
+| C-40 | A grant handle never sends a token for another audience | all | |
+| C-41 | Cross-origin request refused, and the network is not called | all | |
 | C-42 | Redirects are not followed with the token attached | all | |
 | C-43 | `hasScope` false when expired or missing; never touches the network | all | |
 | C-50 | Sign-out: local clear, other holders notified with no token, refresh token revoked, end-session opened | all | |
-| C-51 | `destroy()` removes listeners; calls after it fail with `client_destroyed` | all | Tanver-Hasan/verifyx-js#7 |
+| C-51 | `destroy()` removes listeners; calls after it fail with `client_destroyed` | all | |
 | C-60 | No token, code or verifier in snapshots, state streams, errors or logs | all | |
-| C-61 | A client secret is refused | all | Tanver-Hasan/verifyx-js#6 |
+| C-61 | A client secret is refused | all | |
 | C-62 | Tokens and keys stored per section 7 (native: excluded from backup) | all | |
-| C-70 | DPoP proof `htm`, `htu`, `ath`; one nonce retry; key not exportable; same key on refresh | all | Tanver-Hasan/verifyx-js#18 |
+| C-70 | DPoP proof `htm`, `htu`, `ath`; one nonce retry; key not exportable; same key on refresh | all | |
 | C-71 | Adapter: server render shows `loading`, no tokens in context or state | framework adapters | |
+| C-80 | My Account calls use audience `{issuer}/me/` and that method's `account:*` scope | all | |
+| C-81 | `insufficient_user_authentication` steps up once and retries once. A second challenge is not retried | all | |
+| C-82 | A hosted account URL sends `client_id` and `redirect_uri` together. `result` is a hint, not proof | browser | |
+| C-83 | A consent or identity id is one encoded path segment, including a URL client id | all | |
+| C-84 | A successful password change or account deletion drops the local session | all | |
+| C-85 | `GET /.well-known/passkey-endpoints` returns `enroll` and `manage` on the issuer. Any other origin is refused | all | |
+| C-86 | A passkey method keeps its device, transport, attestation, and usage fields. An export keeps `updated_at`. Verify sends `attestationResponse` and an optional name | all | |
+| C-87 | `hosted_url` is kept only when it is an account page on this issuer. Profile `errors` stay on the refusal | all | |
 
 ## 13. VerifyX behavior to code against
 

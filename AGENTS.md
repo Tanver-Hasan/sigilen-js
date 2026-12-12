@@ -13,7 +13,7 @@ Instructions for any coding agent (Cursor, Claude Code, Codex, Copilot) working 
 | Design | [DESIGN.md](./DESIGN.md): the decisions behind this SDK and what other SDKs do. Read it before changing behavior, and update it when a decision changes. |
 | Verify | `npm test` · `npm run typecheck` · `npm run build` |
 | Runtime dependencies | `jose` only |
-| Open work | Epic #1. Each issue lists files, the failing test to write first, acceptance criteria, and what blocks it. |
+| Open work | None. Open an issue before the next change. |
 
 ## One repository per SDK
 
@@ -72,12 +72,12 @@ The SDKs are private for now and will be open-sourced. Everything committed, and
 
 - Don't paste private VerifyX server code, internal file paths, tenant names, real client ids, tokens, or customer data into code, tests, issues or PRs.
 - Use the fake issuer in tests (`https://acme.verifyx.example`).
-- While the repository is private, track security issues as ordinary issues with the `security` label. Before it goes public, review those issues, and from then on report vulnerabilities privately (SECURITY.md arrives with #8).
+- While the repository is private, track security issues as ordinary issues with the `security` label. Before it goes public, review those issues, and from then on report vulnerabilities privately as SECURITY.md describes.
 
 ## Platform: browser core (this repository)
 
 - Runs in browsers. Node is only for tests and builds. Use Web APIs only (`fetch`, WebCrypto, `URL`, Web Locks, `BroadcastChannel`, `history`). No Node built-ins in `src/`.
-- Storage: memory by default; `sessionStorage` only through the explicit `sessionTokenCache()`. Never `localStorage`, never cookies (CONTRACT §7).
+- Storage: memory by default. With no `tokenCache`, the refresh token stays in the Web Worker from `src/refresh-vault.ts` and is omitted from `getTokens()`, the session, and the cache. `sessionStorage` only through the explicit `sessionTokenCache()`, which turns the worker off. Never `localStorage`, never cookies (CONTRACT §7). `destroy()` terminates the worker.
 - Cross-tab work uses `navigator.locks`, with the in-process queue as a fallback, and re-reads the token cache inside the lock (CONTRACT §5.1).
 - Every `addEventListener` and channel opened by the client is released by `destroy()`.
 - Browser-only behavior (locks, broadcast, history, redirects) also needs a Playwright test once issue #8 lands.

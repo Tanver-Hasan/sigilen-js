@@ -29,15 +29,18 @@ export async function signAccessToken(
     readonly subject?: string;
     readonly clientId?: string;
     readonly confirmation?: Record<string, string>;
+    readonly kid?: string;
+    readonly extra?: Record<string, unknown>;
   },
 ): Promise<string> {
   const claims: Record<string, unknown> = {
     client_id: input.clientId ?? CLIENT_ID,
     scope: input.scope ?? "openid profile email orders.read",
+    ...input.extra,
   };
   if (input.confirmation !== undefined) claims["cnf"] = input.confirmation;
   return new SignJWT(claims)
-    .setProtectedHeader({ alg: "ES256", typ: "at+JWT", kid: "test-key" })
+    .setProtectedHeader({ alg: "ES256", typ: "at+JWT", kid: input.kid ?? "test-key" })
     .setIssuer(ISSUER)
     .setSubject(input.subject ?? "user-1")
     .setAudience(input.audience ?? RESOURCE)
@@ -56,6 +59,9 @@ export async function signIdToken(
     readonly atHash?: string;
     readonly subject?: string;
     readonly authTime?: number;
+    readonly audience?: string | string[];
+    readonly kid?: string;
+    readonly extra?: Record<string, unknown>;
   },
 ): Promise<string> {
   const atHash = input.atHash ?? (await accessTokenHash(input.accessToken, "ES256"));
@@ -65,11 +71,12 @@ export async function signIdToken(
     name: "Ada Lovelace",
     email: "ada@example.com",
     ...(input.authTime !== undefined ? { auth_time: input.authTime } : {}),
+    ...input.extra,
   })
-    .setProtectedHeader({ alg: "ES256", typ: "JWT", kid: "test-key" })
+    .setProtectedHeader({ alg: "ES256", typ: "JWT", kid: input.kid ?? "test-key" })
     .setIssuer(ISSUER)
     .setSubject(input.subject ?? "user-1")
-    .setAudience(CLIENT_ID)
+    .setAudience(input.audience ?? CLIENT_ID)
     .setIssuedAt(input.nowSec)
     .setExpirationTime(input.nowSec + 3600)
     .sign(keys.privateKey);
@@ -92,9 +99,9 @@ export function discoveryDocument(overrides: Record<string, unknown> = {}): Reco
   };
 }
 
-export function jsonResponse(body: unknown, status = 200): Response {
+export function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }

@@ -2,7 +2,7 @@
 
 Framework-agnostic TypeScript client for VerifyX sign-in and scoped API access. React, Next.js, and other adapters should sit on this package. They should not start a second OAuth implementation.
 
-The client is a public (or confidential, on a server) OAuth 2.1 / OpenID Connect application. It uses the authorization code grant with S256 PKCE, verifies ID tokens and access tokens with the issuer's JWKS, and checks scopes from the verified access token.
+This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. A confidential client belongs in `@verifyx/server`, which is not part of this package. Passing `clientSecret` throws `client_secret_unsupported`.
 
 ## Install
 
@@ -15,7 +15,7 @@ The package is not on npm yet. Install from this repository, or build `dist/` wi
 ## Sign in
 
 ```ts
-import { createAuthClient } from "@verifyx/auth";
+import { createAuthClient, safeReturnTo } from "@verifyx/auth";
 
 const auth = createAuthClient({
   issuer: "https://acme.verifyx.example",
@@ -29,11 +29,16 @@ const auth = createAuthClient({
 await auth.startLogin({ appState: "/orders" });
 ```
 
+`startLogin` and `stepUp` also take `organization` (an organization id or name, 1–128 characters), `connection`, `database`, and `claims`. `startLogin` takes `display` (`page`, `popup`, `touch`, or `wap`) and `idTokenHint`. These are sent on the authorize request, and on the pushed request when PAR is used. They are not an open parameter map. `organization` is not sent again when the access token is refreshed. A client that requires an organization and is called without one comes back with `error.description` `organization_required`.
+
+`getTokens().organization` is `{ id, name, roles }` when the ID token, or otherwise the access token, carries `org_id`, `org_name`, and `org_roles`. `fetchUser()` does not return those claims.
+
 On every page load, finish the redirect only when this URL is the callback:
 
 ```ts
 const result = await auth.handleRedirect(window.location.href);
 // null on an ordinary page. snapshot.user is set only after the ID token is verified.
+if (result !== null) location.assign(safeReturnTo(result.appState, "/"));
 ```
 
 `finishLogin` is the same exchange when you already know this navigation is the callback. On a browser page it removes the code, state, and issuer from the address bar, so a reload does not redeem the code again and the next navigation does not leak it.
@@ -41,13 +46,16 @@ const result = await auth.handleRedirect(window.location.href);
 ## Call an API
 
 ```ts
-const grant = await auth.getGrant({ scope: "orders.read" });
-const response = await grant.fetch("https://api.tracker.example/orders");
+const response = await auth.fetch("https://api.tracker.example/orders");
 ```
 
-`fetch` sets `Authorization: Bearer` and does not follow redirects unless you pass `redirect` yourself. A stolen redirect cannot carry the token to another origin by default.
+`fetch` gets a grant for the configured resource, sets `Authorization`, and does not follow redirects unless you pass `redirect` yourself. The URL has to be on that resource’s origin, or on an origin you pass as `allowedOrigins`. Userinfo on the issuer is still allowed. With no `resource`, it only calls the issuer. A different origin throws `invalid_target` and sends nothing. A grant is pinned to one audience: it will not send another audience’s token.
 
-`hasScope("orders.read")` is safe to call while rendering. It returns false unless a verified, unexpired access token contains that scope. It does not call the network.
+A `401` refreshes once and retries the API once. The refresh request itself is not retried. `getGrant({ scope: "orders.read" })` is still there when you need the grant before the call.
+
+`hasScope("orders.read")` is safe to call while rendering. It returns false unless the unexpired access token for that audience includes the scope. It does not call the network. Pass `{ resource }` when the sign-in requested more than one audience.
+
+`getTokens()` returns the access token, the ID token, and the verified claim sets. It also returns the refresh token when you passed a `tokenCache`. Use it when a page has to show them. The session snapshot still does not contain a token.
 
 ## React
 
@@ -65,24 +73,30 @@ export function useSession() {
 
 ## Sessions
 
-Tokens live in memory. A reload signs the person out unless you pass a `tokenCache`. `sessionTokenCache()` keeps the session for the browser tab. Any script on the page can read it. Do not use `localStorage`.
+Tokens live in memory. With no `tokenCache`, the refresh token stays out of the page: a browser keeps it in a Web Worker, and `getTokens()` does not return it. That copy belongs to this page. Another tab has its own worker. A reload still signs the person out, because the worker dies with the page. Call `checkSession()` on that load to reuse the VerifyX cookie with a top-level `prompt=none` redirect. `sessionTokenCache()` keeps the refresh token for the browser tab, which means any script on the page can read it. Do not use `localStorage`. A worker hides the refresh-token string. It does not stop a script on the page from calling the client or starting a new sign-in.
 
-Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. One tab, and other tabs through the Web Locks API, share one refresh. If the server does not return a new refresh token, the local session is cleared. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token.
+When a refresh dies with `invalid_grant`, `invalid_client`, or `unauthorized_client`, the snapshot stays anonymous and `error.code` is that value. `stepUp()` starts a new sign-in with `prompt=login` for a wider scope or a stronger authentication context.
 
-Confidential clients may pass `clientSecret`. It is sent only to the token and revocation endpoints. The constructor throws in a browser document.
+The DPoP key stays in IndexedDB until `logout()`. A reload does not delete it. The next sign-in on this client reuses that key.
+
+Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. If that lost response had already rotated the token, the next refresh gets `invalid_grant` and the session is cleared then. One tab, and other tabs through the Web Locks API, share one refresh. The session is cleared on `invalid_grant`, `invalid_client`, or `unauthorized_client`, and when the server does not return a new refresh token. `invalid_target`, `invalid_scope`, a network failure, or a 5xx response keeps the session. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token. `destroy()` removes those listeners.
+
+`appState` has to be a same-origin path such as `/orders`. `safeReturnTo` turns anything else into `/`.
 
 ## Defaults that fail closed
 
 - S256 PKCE on every sign-in. The implicit grant is rejected.
 - Endpoints come from `/.well-known/openid-configuration`. The `issuer` value must match the issuer you configured.
 - When the server advertises `authorization_response_iss_parameter_supported`, the callback `iss` must match.
-- ID tokens are verified (`iss`, `aud`, `exp`, `nonce`). `at_hash` is checked when it is present.
-- Access tokens must be `at+JWT`, for this client, and for the requested audience. A token with `cnf` (DPoP or certificate binding) is refused. This package does not send bearer requests with a bound token.
-- An issuer that requires pushed authorization requests (`require_pushed_authorization_requests`) is refused. This package does not pretend the redirect succeeded.
+- ID tokens are verified (`iss`, `aud`, `exp`, `nonce`, and `azp` when it is present). The allowed algorithms are the intersection of discovery with ES256, RS256, PS256, and ML-DSA-65. A browser that cannot verify ML-DSA-65 should use ES256 or RS256. `at_hash` is checked when it is present, except for ML-DSA.
+- Access tokens are opaque. Expiry is the time the response arrived plus `expires_in`. If `expires_in` is missing, `exp` is only a fallback. Scope is the token response `scope`, or the scope you requested when the server omits it. `token_type: DPoP` is accepted only when DPoP is on.
+- Pushed authorization requests are sent when discovery requires them, or when you set `par: true`, and the endpoint is on the issuer. The browser is sent only `client_id` and `request_uri`.
+- DPoP (ES256) is on when you set `dpop: true`, and by default when discovery advertises ES256 and the browser can keep a non-extractable key. A `use_dpop_nonce` response is retried once. The key is kept in IndexedDB and removed on logout.
+- `authorizationDetails` is sent as RFC 9396 `authorization_details`. `responseMode: "query.jwt"` asks for a signed authorization response (JARM). `checkSession()` is a top-level `prompt=none` redirect, not a hidden iframe.
 
 ## Not in this package
 
-DPoP proofs, PAR, JAR, CIBA, the device grant, and AuthZEN decisions. AuthZEN on VerifyX is a confidential policy decision point. A browser must not call it with a client secret. See [DESIGN.md](./DESIGN.md).
+JAR, CIBA, the device grant, token exchange, and AuthZEN. JAR needs a client private key. CIBA, device authorization, and token exchange are not browser sign-in. AuthZEN on VerifyX is a confidential policy decision point. See [DESIGN.md](./DESIGN.md).
 
 ## Sample
 
@@ -95,7 +109,9 @@ npm install --prefix examples/spa
 npm run dev --prefix examples/spa
 ```
 
-Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Tokens stay in the SDK. The page does not render them.
+`client.account` calls `{issuer}/me/v1`. The access token audience is `{issuer}/me/`, and each method sends its own `account:*` scope. Request that resource, and the scopes you call, at sign-in. A `401` whose `WWW-Authenticate` error is `insufficient_user_authentication` opens one step-up window and retries the call once. The redirect page posts `{ type: "authorization_response", url }` to `window.opener` and does not redeem the code itself. `hostedUrl` opens a hosted account page (`home`, `profile`, `security`, `passkey`, `password`, `email`, `phone`, `sessions`, `apps`, or `delete`) with `client_id` and the registered `redirect_uri`. `passkeyEndpoints()` reads `GET /.well-known/passkey-endpoints` and keeps `enroll` and `manage` only when they are account pages on that issuer. A profile attribute includes its validation rules. A passkey includes its device, transports, attestation, and usage. A refusal can carry `hostedUrl` and `fields`. `result` on the way back is a hint. Read the profile again. `changePassword` and `deleteAccount` drop the local session because the server has revoked it.
+
+Open `http://localhost:5173/`. The page stores the issuer and client id in session storage so the redirect can return to the same configuration. Account shows the profile, the claims, and the tokens for that sign-in, and it can save a given name, start an authenticator, and open the hosted profile and passkey pages. The session snapshot still does not contain a token.
 
 ## Develop
 
@@ -106,4 +122,4 @@ npm run typecheck
 npm run build
 ```
 
-Node.js 22 or newer.
+Node.js 22 or newer, for the tests and the build. The published package is a browser library.
