@@ -1,6 +1,6 @@
 {
   "name": "@verifyx/auth",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.0",
   "description": "Framework-agnostic TypeScript client for VerifyX sign-in and scoped API access.",
   "type": "module",
   "license": "MIT",

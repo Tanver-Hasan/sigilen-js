@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.0
 
 - `client.account` calls `/me/v1` on `{issuer}/me/`. A step-up is one popup and one retry. Hosted links cover the account home, profile, security, passkey, password, email, phone, sessions, apps, and deletion pages. `passkeyEndpoints()` reads enroll and manage URLs from the issuer. A passkey method and a profile attribute keep the server's fields. `hosted_url` is kept only for an account page on that issuer.
 - The sample account page opens the issuer's hosted profile at `/account/profile` and, on return, drops `result` and reads the profile again.
