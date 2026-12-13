@@ -41,7 +41,7 @@ const result = await auth.handleRedirect(window.location.href);
 if (result !== null) location.assign(safeReturnTo(result.appState, "/"));
 ```
 
-`finishLogin` is the same exchange when you already know this navigation is the callback. On a browser page it removes the code, state, and issuer from the address bar, so a reload does not redeem the code again and the next navigation does not leak it.
+`finishLogin` is the same exchange when you already know this navigation is the callback. On a browser page it removes the code, state, and issuer from the address bar, so a reload does not redeem the code again and the next navigation does not leak it. Concurrent calls for the same callback URL share one redemption, so a double-invoked effect does not surface `invalid_state`.
 
 ## Call an API
 

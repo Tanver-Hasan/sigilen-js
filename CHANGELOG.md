@@ -20,3 +20,4 @@
 - A dead refresh sets `error.code` on the anonymous snapshot. `stepUp()` repeats sign-in with `prompt=login`.
 - `destroy` drops listeners. `safeReturnTo` keeps `appState` on the redirect origin.
 - The sample shop shows the three pieces as still-lifes, with the price beside Add to bag.
+- Concurrent `handleRedirect` or `finishLogin` calls for one callback URL redeem the code once instead of failing the second call with `invalid_state`.

@@ -51,7 +51,7 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **One refresh at a time, including across tabs.** An in-process queue and the Web Locks API cover code exchange and refresh. Two tabs cannot spend the same public refresh token. Where `navigator.locks` is missing, the in-process queue remains.
 
-**Finish the redirect on every load.** `handleRedirect` returns null when the URL is not an authorization response. A fragment that carries `access_token` or `id_token` is still passed to `finishLogin`, which rejects the implicit grant.
+**Finish the redirect on every load.** `handleRedirect` returns null when the URL is not an authorization response. A fragment that carries `access_token` or `id_token` is still passed to `finishLogin`, which rejects the implicit grant. Calls for the same callback URL made before the first settles share one in-flight redemption; a call after it settles is a replay and still fails `invalid_state`.
 
 **Renew when the tab wakes.** A visible, focused, or online tab refreshes a token that is inside the leeway, under the same lock. A hidden visibility change does nothing. There is no interval.
 
