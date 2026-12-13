@@ -10,7 +10,11 @@ This package is a browser client. It uses the authorization code grant with S256
 npm install @verifyx/auth
 ```
 
-The package is not on npm yet. Install from this repository, or build `dist/` with `npm run build`.
+The package is not on npm yet. Install the release tarball, or build `dist/` with `npm run build`.
+
+```bash
+npm install https://github.com/Tanver-Hasan/verifyx-js/releases/download/v0.1.0-alpha.0/verifyx-auth-0.1.0-alpha.0.tgz
+```
 
 ## Sign in
 
