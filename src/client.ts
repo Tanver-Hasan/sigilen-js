@@ -243,6 +243,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const refreshLock = options.refreshLock ?? browserRefreshLock();
   const lockName = `verifyx:${encodeURIComponent(options.clientId)}`;
   const nonces = new Map<string, string>();
+  const inflightRedirects = new Map<string, Promise<LoginResult>>();
   let dpopChoice: boolean | undefined;
   let dpopKeyPromise: Promise<CryptoKeyPair> | null = null;
   let memorySilentAt = 0;
@@ -493,9 +494,21 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   async function finishLogin(callbackUrl?: string): Promise<LoginResult> {
     assertLive();
+    const raw = callbackUrl ?? currentLocation();
+    const inflight = inflightRedirects.get(raw);
+    if (inflight !== undefined) return inflight;
+    const redemption = redeemCallback(raw);
+    inflightRedirects.set(raw, redemption);
+    const clear = () => {
+      if (inflightRedirects.get(raw) === redemption) inflightRedirects.delete(raw);
+    };
+    void redemption.then(clear, clear);
+    return redemption;
+  }
+
+  async function redeemCallback(raw: string): Promise<LoginResult> {
     await ready;
     assertLive();
-    const raw = callbackUrl ?? currentLocation();
     clearCurrentAuthorizationResponse(raw);
     const callback = await readCallback(raw);
     if (callback.error !== undefined) {

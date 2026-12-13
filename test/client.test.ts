@@ -120,6 +120,57 @@ describe("createAuthClient", () => {
     });
   });
 
+  it("C-02 concurrent handleRedirect calls for one callback URL redeem the code once", async () => {
+    const keys = await createSigningKeys();
+    const tokenBodies: URLSearchParams[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenBodies,
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    const returned = callback(authorizeUrl(authorize).searchParams.get("state") ?? "");
+    const [first, second] = await Promise.all([client.handleRedirect(returned), client.handleRedirect(returned)]);
+    assert.equal(tokenBodies.length, 1);
+    assert.equal(first?.snapshot.status, "authenticated");
+    assert.equal(first, second);
+  });
+
+  it("C-02 the same callback URL after the first redemption settles fails with invalid_state", async () => {
+    const keys = await createSigningKeys();
+    const tokenBodies: URLSearchParams[] = [];
+    let authorize = "";
+    const client = clientWith(
+      scriptedFetch(keys, {
+        tokenBodies,
+        tokenResponse: async () => {
+          const access = await signAccessToken(keys, { nowSec: NOW / 1000 });
+          const id = await signIdToken(keys, { nowSec: NOW / 1000, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      }),
+      (url) => {
+        authorize = url;
+      },
+    );
+    await client.startLogin();
+    const returned = callback(authorizeUrl(authorize).searchParams.get("state") ?? "");
+    await client.handleRedirect(returned);
+    await assert.rejects(client.handleRedirect(returned), (error: unknown) => {
+      return error instanceof AuthError && error.code === "invalid_state";
+    });
+    assert.equal(tokenBodies.length, 1);
+  });
+
   it("C-12 checks max_age against auth_time and sends the display hints", async () => {
     const keys = await createSigningKeys();
     let authorize = "";
