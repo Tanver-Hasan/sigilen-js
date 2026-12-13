@@ -1778,7 +1778,11 @@ describe("createAuthClient", () => {
     assert.equal(apiDpop, null);
   });
 
-  it("enforces popup source matching, close detection, AbortSignal, timeout, and destroy", async () => {
+  it("enforces popup source matching, close detection, AbortSignal, timeout, and destroy", async (t) => {
+    // The client unrefs its popup timers so a pending sign-in cannot pin a
+    // process; this handle keeps Node 22's event loop alive while they fire.
+    const keepAlive = setInterval(() => {}, 100);
+    t.after(() => clearInterval(keepAlive));
     const keys = await createSigningKeys();
     const target = new EventTarget();
     let opened = "";
