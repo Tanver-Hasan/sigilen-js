@@ -1,28 +1,28 @@
-# @verifyx/auth
+# @sigilen/auth
 
-Framework-agnostic TypeScript client for VerifyX sign-in and scoped API access. React, Next.js, and other adapters should sit on this package. They should not start a second OAuth implementation.
+Framework-agnostic TypeScript client for Sigilen sign-in and scoped API access. React, Next.js, and other adapters should sit on this package. They should not start a second OAuth implementation.
 
-This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. A confidential client belongs in `@verifyx/server`, which is not part of this package. Passing `clientSecret` throws `client_secret_unsupported`.
+This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. A confidential client belongs in `@sigilen/server`, which is not part of this package. Passing `clientSecret` throws `client_secret_unsupported`.
 
 ## Install
 
 ```bash
-npm install @verifyx/auth
+npm install @sigilen/auth
 ```
 
 The package is not on npm yet. Install the release tarball, or build `dist/` with `npm run build`.
 
 ```bash
-npm install https://github.com/Tanver-Hasan/verifyx-js/releases/download/v0.1.0-alpha.0/verifyx-auth-0.1.0-alpha.0.tgz
+npm install https://github.com/Tanver-Hasan/sigilen-js/releases/download/v0.1.0-alpha.0/sigilen-auth-0.1.0-alpha.0.tgz
 ```
 
 ## Sign in
 
 ```ts
-import { createAuthClient, safeReturnTo } from "@verifyx/auth";
+import { createAuthClient, safeReturnTo } from "@sigilen/auth";
 
 const auth = createAuthClient({
-  issuer: "https://acme.verifyx.example",
+  issuer: "https://acme.sigilen.example",
   clientId: "tracker",
   redirectUri: "https://tracker.example/callback",
   // Audience of the API you will call. Omit it and the access token is for the issuer.
@@ -77,13 +77,13 @@ export function useSession() {
 
 ## Sessions
 
-Tokens live in memory. With no `tokenCache`, the refresh token stays out of the page: a browser keeps it in a Web Worker, and `getTokens()` does not return it. That copy belongs to this page. Another tab has its own worker. A reload still signs the person out, because the worker dies with the page. Call `checkSession()` on that load to reuse the VerifyX cookie with a top-level `prompt=none` redirect. `sessionTokenCache()` keeps the refresh token for the browser tab, which means any script on the page can read it. Do not use `localStorage`. A worker hides the refresh-token string. It does not stop a script on the page from calling the client or starting a new sign-in.
+Tokens live in memory. With no `tokenCache`, the refresh token stays out of the page: a browser keeps it in a Web Worker, and `getTokens()` does not return it. That copy belongs to this page. Another tab has its own worker. A reload still signs the person out, because the worker dies with the page. Call `checkSession()` on that load to reuse the Sigilen cookie with a top-level `prompt=none` redirect. `sessionTokenCache()` keeps the refresh token for the browser tab, which means any script on the page can read it. Do not use `localStorage`. A worker hides the refresh-token string. It does not stop a script on the page from calling the client or starting a new sign-in.
 
 When a refresh dies with `invalid_grant`, `invalid_client`, or `unauthorized_client`, the snapshot stays anonymous and `error.code` is that value. `stepUp()` starts a new sign-in with `prompt=login` for a wider scope or a stronger authentication context.
 
 The DPoP key stays in IndexedDB until `logout()`. A reload does not delete it. The next sign-in on this client reuses that key.
 
-Public clients: VerifyX cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. If that lost response had already rotated the token, the next refresh gets `invalid_grant` and the session is cleared then. One tab, and other tabs through the Web Locks API, share one refresh. The session is cleared on `invalid_grant`, `invalid_client`, or `unauthorized_client`, and when the server does not return a new refresh token. `invalid_target`, `invalid_scope`, a network failure, or a 5xx response keeps the session. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token. `destroy()` removes those listeners.
+Public clients: Sigilen cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. If that lost response had already rotated the token, the next refresh gets `invalid_grant` and the session is cleared then. One tab, and other tabs through the Web Locks API, share one refresh. The session is cleared on `invalid_grant`, `invalid_client`, or `unauthorized_client`, and when the server does not return a new refresh token. `invalid_target`, `invalid_scope`, a network failure, or a 5xx response keeps the session. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token. `destroy()` removes those listeners.
 
 `appState` has to be a same-origin path such as `/orders`. `safeReturnTo` turns anything else into `/`.
 
@@ -100,11 +100,11 @@ Public clients: VerifyX cancels the refresh token it just received and returns a
 
 ## Not in this package
 
-JAR, CIBA, the device grant, token exchange, and AuthZEN. JAR needs a client private key. CIBA, device authorization, and token exchange are not browser sign-in. AuthZEN on VerifyX is a confidential policy decision point. See [DESIGN.md](./DESIGN.md).
+JAR, CIBA, the device grant, token exchange, and AuthZEN. JAR needs a client private key. CIBA, device authorization, and token exchange are not browser sign-in. AuthZEN on Sigilen is a confidential policy decision point. See [DESIGN.md](./DESIGN.md).
 
 ## Sample
 
-[examples/spa](./examples/spa) is a Vite page that signs in to a tenant you name. The issuer looks like `https://acme.verifyx.tanver.xyz`. Register a public client for the authorization code grant, with redirect URI `http://localhost:5173/` and the scopes you request. Leave the API resource empty to call the tenant userinfo endpoint, or set it to an audience that tenant issues.
+[examples/spa](./examples/spa) is a Vite page that signs in to a tenant you name. The issuer looks like `https://acme.sigilen.com`. Register a public client for the authorization code grant, with redirect URI `http://localhost:5173/` and the scopes you request. Leave the API resource empty to call the tenant userinfo endpoint, or set it to an audience that tenant issues.
 
 ```bash
 npm install

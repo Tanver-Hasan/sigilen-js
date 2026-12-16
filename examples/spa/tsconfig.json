@@ -10,7 +10,7 @@
     "types": ["vite/client"],
     "baseUrl": ".",
     "paths": {
-      "@verifyx/auth": ["../../src/index.ts"]
+      "@sigilen/auth": ["../../src/index.ts"]
     }
   },
   "include": ["src"]

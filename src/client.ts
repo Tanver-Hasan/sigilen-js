@@ -45,7 +45,7 @@ const CLEAR_REFRESH = new Set(["invalid_grant", "invalid_client", "unauthorized_
 const SILENT_ERRORS = new Set(["login_required", "consent_required", "interaction_required"]);
 
 export interface AuthClientOptions {
-  /** Tenant issuer, for example `https://acme.verifyx.example`. */
+  /** Tenant issuer, for example `https://acme.sigilen.example`. */
   readonly issuer: string;
   readonly clientId: string;
   readonly redirectUri: string;
@@ -228,8 +228,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const isolateRefresh = options.tokenCache === undefined && options.isolateRefreshToken !== false;
   const tokenCache = options.tokenCache ?? memoryTokenCache();
   const vault: RefreshVault | null = isolateRefresh ? createRefreshVault(fetchImpl, options.fetch === undefined) : null;
-  const transactionKey = `verifyx.tx.${options.clientId}`;
-  const silentKey = `verifyx.silent.${options.clientId}`;
+  const transactionKey = `sigilen.tx.${options.clientId}`;
+  const silentKey = `sigilen.silent.${options.clientId}`;
 
   let session: Session = emptySession();
   let snapshot: SessionSnapshot = SERVER_SNAPSHOT;
@@ -241,7 +241,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   let lastForcedJwks = 0;
   const chain: LockChain = { current: Promise.resolve() };
   const refreshLock = options.refreshLock ?? browserRefreshLock();
-  const lockName = `verifyx:${encodeURIComponent(options.clientId)}`;
+  const lockName = `sigilen:${encodeURIComponent(options.clientId)}`;
   const nonces = new Map<string, string>();
   const inflightRedirects = new Map<string, Promise<LoginResult>>();
   let dpopChoice: boolean | undefined;
@@ -1563,7 +1563,7 @@ function assertTokenType(value: string, dpop: boolean, required = false): "Beare
 
 function rejectClientSecret(options: AuthClientOptions): void {
   if ("clientSecret" in options && (options as { clientSecret?: unknown }).clientSecret !== undefined) {
-    throw new AuthError("client_secret_unsupported", "This package is a browser client and does not send a client secret. Use @verifyx/server for a confidential client.");
+    throw new AuthError("client_secret_unsupported", "This package is a browser client and does not send a client secret. Use @sigilen/server for a confidential client.");
   }
 }
 
@@ -1575,7 +1575,7 @@ function defaultNavigate(url: string): void {
 }
 
 function defaultOpen(url: string): Window | null {
-  const opened = globalThis.window?.open(url, "verifyx-login", "popup=yes");
+  const opened = globalThis.window?.open(url, "sigilen-login", "popup=yes");
   if (opened === null || opened === undefined) {
     throw new AuthError("invalid_request", "The browser blocked the sign-in window.");
   }

@@ -23,7 +23,7 @@ jobs:
   release:
     needs: probe
     if: always() && !cancelled()
-    runs-on: ${{ needs.probe.outputs.ok == 'true' && 'ubuntu-latest' || vars.VERIFYX_CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ needs.probe.outputs.ok == 'true' && 'ubuntu-latest' || vars.SIGILEN_CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -56,4 +56,4 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           prerelease=""
           case "$version" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease "verifyx-auth-$version.tgz"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease "sigilen-auth-$version.tgz"

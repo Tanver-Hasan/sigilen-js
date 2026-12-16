@@ -79,7 +79,7 @@ function sendJson(res: ServerResponse, status: number, body: Record<string, stri
 
 function tenantProxyPlugin(): Plugin {
   return {
-    name: "verifyx-tenant-proxy",
+    name: "sigilen-tenant-proxy",
     configureServer(server) {
       server.middlewares.use((_req, res, next) => {
         res.setHeader("x-content-type-options", "nosniff");
@@ -94,7 +94,7 @@ function tenantProxyPlugin(): Plugin {
           }
           const reqUrl = new URL(req.url ?? "/", "http://localhost");
           const targetParam = reqUrl.searchParams.get("target");
-          const targetHeader = req.headers["x-verifyx-target"];
+          const targetHeader = req.headers["x-sigilen-target"];
           const rawTarget =
             targetParam !== null && targetParam.length > 0
               ? targetParam
@@ -107,7 +107,7 @@ function tenantProxyPlugin(): Plugin {
             return;
           }
           if (!isAllowedProxyPath(target.pathname)) {
-            sendJson(res, 403, { error: "forbidden", message: "Proxy target path is not an allowed VerifyX endpoint." });
+            sendJson(res, 403, { error: "forbidden", message: "Proxy target path is not an allowed Sigilen endpoint." });
             return;
           }
           const headers = new Headers();
@@ -140,7 +140,7 @@ function tenantProxyPlugin(): Plugin {
             if (value !== null) res.setHeader(name, value);
           }
           res.setHeader("cache-control", "no-store");
-          res.setHeader("vary", "x-verifyx-target");
+          res.setHeader("vary", "x-sigilen-target");
           const bytes = Buffer.from(await upstream.arrayBuffer());
           if (bytes.length === 0) {
             res.end();
@@ -157,7 +157,7 @@ export default defineConfig({
   plugins: [tenantProxyPlugin()],
   resolve: {
     alias: {
-      "@verifyx/auth": fileURLToPath(new URL("../../src/index.ts", import.meta.url)),
+      "@sigilen/auth": fileURLToPath(new URL("../../src/index.ts", import.meta.url)),
     },
   },
   server: {

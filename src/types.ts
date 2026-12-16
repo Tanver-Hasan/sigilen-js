@@ -113,7 +113,7 @@ export interface LoginOptions {
   readonly display?: "page" | "popup" | "touch" | "wap";
   /** Previously issued ID token. Sent as `id_token_hint`. It is not logged. */
   readonly idTokenHint?: string;
-  /** OIDC claims request, as JSON. Sent as `claims`. VerifyX enforces only the `acr` member. */
+  /** OIDC claims request, as JSON. Sent as `claims`. Sigilen enforces only the `acr` member. */
   readonly claims?: string;
   /** Cancels an in-flight {@link AuthClient.startLoginPopup} when aborted. */
   readonly signal?: AbortSignal;

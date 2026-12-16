@@ -193,11 +193,11 @@ describe("createAuthClient", () => {
         authorize = url;
       },
     );
-    await client.startLogin({ maxAge: 60, uiLocales: "en fr", acrValues: "urn:verifyx:aal2" });
+    await client.startLogin({ maxAge: 60, uiLocales: "en fr", acrValues: "urn:sigilen:aal2" });
     const params = authorizeUrl(authorize).searchParams;
     assert.equal(params.get("max_age"), "60");
     assert.equal(params.get("ui_locales"), "en fr");
-    assert.equal(params.get("acr_values"), "urn:verifyx:aal2");
+    assert.equal(params.get("acr_values"), "urn:sigilen:aal2");
     const state = params.get("state") ?? "";
     await assert.rejects(client.finishLogin(callback(state)), (error: unknown) => {
       return error instanceof AuthError && error.code === "invalid_token";
@@ -225,7 +225,7 @@ describe("createAuthClient", () => {
     Reflect.set(nativeDisplay, "display", "native");
     await assert.rejects(client.startLogin(nativeDisplay), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
 
-    const claims = JSON.stringify({ id_token: { acr: { essential: true, values: ["urn:verifyx:aal:2"] } } });
+    const claims = JSON.stringify({ id_token: { acr: { essential: true, values: ["urn:sigilen:aal:2"] } } });
     const hint = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature";
     const login: LoginOptions = {
       organization: "acme",
@@ -964,12 +964,12 @@ describe("createAuthClient", () => {
     assert.equal(safeReturnTo("/\\evil", "/home"), "/home");
     assert.equal(safeReturnTo("/orders"), "/orders");
     await client.startLogin({ appState: "/orders" });
-    const raw = await storage.get(`verifyx.tx.${CLIENT_ID}`);
+    const raw = await storage.get(`sigilen.tx.${CLIENT_ID}`);
     const parsed = JSON.parse(String(raw)) as Array<{ appState?: string }>;
     const first = parsed[0];
     assert.ok(first);
     first.appState = "https://evil.example";
-    await storage.set(`verifyx.tx.${CLIENT_ID}`, JSON.stringify(parsed));
+    await storage.set(`sigilen.tx.${CLIENT_ID}`, JSON.stringify(parsed));
     const result = await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
     assert.equal(result.appState, undefined);
     assert.equal(result.snapshot.status, "authenticated");
@@ -2119,7 +2119,7 @@ function nonceFrom(authorize: string): string {
   return authorizeUrl(authorize).searchParams.get("nonce") ?? "";
 }
 
-/** The fake issuer returns the scope it put in the access token, as VerifyX does. The client must not read that claim itself. */
+/** The fake issuer returns the scope it put in the access token, as Sigilen does. The client must not read that claim itself. */
 function issuedScope(payload: Record<string, unknown>): Record<string, unknown> {
   if (typeof payload["access_token"] !== "string" || payload["scope"] !== undefined || typeof payload["error"] === "string") return payload;
   try {

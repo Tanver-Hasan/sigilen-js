@@ -159,7 +159,7 @@ async function dpopThumbprint() {
 
 async function privateKeyStaysHidden() {
   const db = await new Promise((resolve, reject) => {
-    const request = indexedDB.open("verifyx-dpop", 1);
+    const request = indexedDB.open("sigilen-dpop", 1);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("indexedDB failed"));
   });

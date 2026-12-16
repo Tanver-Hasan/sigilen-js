@@ -87,7 +87,7 @@ export function sessionTokenCache(key = SESSION_TOKEN_KEY): TokenCache {
   };
 }
 
-const SESSION_TOKEN_KEY = "verifyx.session";
+const SESSION_TOKEN_KEY = "sigilen.session";
 
 function browserStorage(storage: Storage): TransactionStorage {
   return {

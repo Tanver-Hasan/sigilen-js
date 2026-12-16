@@ -1,7 +1,7 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { accessTokenHash } from "../src/verify.js";
 
-export const ISSUER = "https://acme.verifyx.example";
+export const ISSUER = "https://acme.sigilen.example";
 export const CLIENT_ID = "tracker";
 export const REDIRECT = "https://tracker.example/callback";
 export const RESOURCE = "https://api.tracker.example";

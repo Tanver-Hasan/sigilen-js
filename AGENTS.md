@@ -1,12 +1,12 @@
-# AGENTS.md — VerifyX client SDKs
+# AGENTS.md — Sigilen client SDKs
 
-Instructions for any coding agent (Cursor, Claude Code, Codex, Copilot) working on a VerifyX client SDK. Read this file and [CONTRACT.md](./CONTRACT.md) before editing anything. CONTRACT.md is the protocol and security rulebook that every SDK shares. This file is how to work in this repository.
+Instructions for any coding agent (Cursor, Claude Code, Codex, Copilot) working on a Sigilen client SDK. Read this file and [CONTRACT.md](./CONTRACT.md) before editing anything. CONTRACT.md is the protocol and security rulebook that every SDK shares. This file is how to work in this repository.
 
 ## This repository
 
 | | |
 | --- | --- |
-| SDK | `@verifyx/auth`: the framework-agnostic browser core (TypeScript, ESM) |
+| SDK | `@sigilen/auth`: the framework-agnostic browser core (TypeScript, ESM) |
 | Built on it | Framework adapters, each in its own repository. They add no protocol logic (CONTRACT §2.9). |
 | Source | `src/`. Tests: `test/*.test.ts` (`node:test`, fake issuer in `test/issuer.ts`). |
 | Samples | `examples/spa` (Vite, vanilla TypeScript) |
@@ -21,24 +21,24 @@ Each SDK lives in its own repository, with its own samples, CI, issues and relea
 
 | Repository | SDK | Samples |
 | --- | --- | --- |
-| `verifyx-js` (this one) | Browser core `@verifyx/auth` | `examples/spa` |
-| `verifyx-react` | React adapter on `@verifyx/auth` | `examples/vite-react`, plus any other React stack it supports |
-| `verifyx-android` | Kotlin SDK | `samples/compose-app` (and `samples/views-app` if Views are supported) |
-| `verifyx-ios` | Swift package | `Samples/SwiftUIApp` (and an app-extension sample once extensions share the session) |
+| `sigilen-js` (this one) | Browser core `@sigilen/auth` | `examples/spa` |
+| `sigilen-react` | React adapter on `@sigilen/auth` | `examples/vite-react`, plus any other React stack it supports |
+| `sigilen-android` | Kotlin SDK | `samples/compose-app` (and `samples/views-app` if Views are supported) |
+| `sigilen-ios` | Swift package | `Samples/SwiftUIApp` (and an app-extension sample once extensions share the session) |
 
 Every SDK repository:
-- Copies **CONTRACT.md unchanged** from `verifyx-js`, and copies this file. It replaces only the **This repository** table, this table's row for itself, and the **Platform** section.
-- Keeps `CLAUDE.md`, `.cursor/rules/verifyx-sdk.mdc`, `.github/pull_request_template.md` and `.github/ISSUE_TEMPLATE/sdk-task.md`, with that repository's verify commands.
-- Does **not** copy another SDK's code. A React or other adapter depends on the published `@verifyx/auth` (or a git tag until it is published); it never vendors it.
+- Copies **CONTRACT.md unchanged** from `sigilen-js`, and copies this file. It replaces only the **This repository** table, this table's row for itself, and the **Platform** section.
+- Keeps `CLAUDE.md`, `.cursor/rules/sigilen-sdk.mdc`, `.github/pull_request_template.md` and `.github/ISSUE_TEMPLATE/sdk-task.md`, with that repository's verify commands.
+- Does **not** copy another SDK's code. A React or other adapter depends on the published `@sigilen/auth` (or a git tag until it is published); it never vendors it.
 
 ## Samples
 
 Every SDK ships at least one runnable sample in its own repository. A sample:
 - Shows sign-in, the signed-in user, one API call through a grant handle, a scope check, and sign-out. It also shows the loading, signed-out and error states.
-- Uses placeholders only (`https://<tenant>.verifyx.example`, `<client-id>`), read from env or a local config file that is git-ignored. It never contains a real tenant, client id, token or secret.
+- Uses placeholders only (`https://<tenant>.sigilen.example`, `<client-id>`), read from env or a local config file that is git-ignored. It never contains a real tenant, client id, token or secret.
 - Never renders, logs or stores a token itself; it goes through the SDK.
 - Builds in CI on every PR. A change to the SDK's public API updates the samples in the same PR.
-- Has a README: how to register a public client in VerifyX (redirect URI, scopes, optional API resource) and how to run it.
+- Has a README: how to register a public client in Sigilen (redirect URI, scopes, optional API resource) and how to run it.
 
 ## Before you edit
 
@@ -70,8 +70,8 @@ Every SDK ships at least one runnable sample in its own repository. A sample:
 
 The SDKs are private for now and will be open-sourced. Everything committed, and every issue and PR, must be safe to publish:
 
-- Don't paste private VerifyX server code, internal file paths, tenant names, real client ids, tokens, or customer data into code, tests, issues or PRs.
-- Use the fake issuer in tests (`https://acme.verifyx.example`).
+- Don't paste private Sigilen server code, internal file paths, tenant names, real client ids, tokens, or customer data into code, tests, issues or PRs.
+- Use the fake issuer in tests (`https://acme.sigilen.example`).
 - While the repository is private, track security issues as ordinary issues with the `security` label. Before it goes public, review those issues, and from then on report vulnerabilities privately as SECURITY.md describes.
 
 ## Platform: browser core (this repository)
@@ -84,14 +84,14 @@ The SDKs are private for now and will be open-sourced. Everything committed, and
 
 ### Platform notes for the other SDK repositories (each copies its part into its own AGENTS.md)
 
-- **React adapter (`verifyx-react`):**
-  - Depends on `@verifyx/auth` as a package.
+- **React adapter (`sigilen-react`):**
+  - Depends on `@sigilen/auth` as a package.
   - `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)`.
   - The provider never puts tokens in context or state.
   - Hooks return grant handles, not token strings.
   - Server render shows `loading` (C-71).
   - Tests use React Testing Library.
-- **Android (`verifyx-android`):**
+- **Android (`sigilen-android`):**
   - Kotlin, coroutines.
   - Custom Tabs for sign-in (no WebView); App Links redirect.
   - Tokens encrypted with a Keystore AES-GCM key and excluded from backup.
@@ -99,7 +99,7 @@ The SDKs are private for now and will be open-sourced. Everything committed, and
   - `StateFlow` session.
   - No tokens in Logcat.
   - Verify with `./gradlew lint test` and an instrumented test for the redirect.
-- **iOS (`verifyx-ios`):**
+- **iOS (`sigilen-ios`):**
   - Swift concurrency (an `actor` serializes refresh).
   - `ASWebAuthenticationSession`; Universal Links redirect.
   - Keychain `AfterFirstUnlockThisDeviceOnly`.

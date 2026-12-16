@@ -25,7 +25,7 @@ jobs:
     needs: probe
     if: always() && !cancelled()
     # The repository is public, so fork pull requests never run on the local pool.
-    runs-on: ${{ needs.probe.outputs.ok == 'true' && 'ubuntu-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.VERIFYX_CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ needs.probe.outputs.ok == 'true' && 'ubuntu-latest' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.SIGILEN_CI_RUNNER || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

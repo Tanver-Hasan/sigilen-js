@@ -1,8 +1,8 @@
-# VerifyX client SDK contract
+# Sigilen client SDK contract
 
-The rules every VerifyX client SDK follows, on every platform: the browser core (`@verifyx/auth`), framework adapters (React and others), Android, iOS, and any SDK added later.
+The rules every Sigilen client SDK follows, on every platform: the browser core (`@sigilen/auth`), framework adapters (React and others), Android, iOS, and any SDK added later.
 
-Each SDK lives in its own repository with its own samples (`verifyx-js`, `verifyx-react`, `verifyx-android`, `verifyx-ios`, ...). **This file is canonical in `Tanver-Hasan/verifyx-js`.** Every SDK repository keeps an identical copy, and CI fails when the copy differs from `verifyx-js` `main`. Change it here first, in its own PR, then copy it. A platform that cannot meet a rule says so in its own `AGENTS.md`, with the reason and a tracking issue. It never just skips the rule.
+Each SDK lives in its own repository with its own samples (`sigilen-js`, `sigilen-react`, `sigilen-android`, `sigilen-ios`, ...). **This file is canonical in `Tanver-Hasan/sigilen-js`.** Every SDK repository keeps an identical copy, and CI fails when the copy differs from `sigilen-js` `main`. Change it here first, in its own PR, then copy it. A platform that cannot meet a rule says so in its own `AGENTS.md`, with the reason and a tracking issue. It never just skips the rule.
 
 MUST, MUST NOT and SHOULD are used as in RFC 2119.
 
@@ -39,7 +39,7 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
    - **Browser/JS:** verify with the issuer's JWKS through `jose`, with an algorithm allow-list: the intersection of discovery `id_token_signing_alg_values_supported` and `ES256`, `RS256`, `PS256`, `ML-DSA-65`.
    - **Native:** the ID token comes straight from the token endpoint over TLS, so the SDK MAY rely on TLS server validation instead of the signature (OIDC Core §3.1.3.7, step 6). All claim checks in item 1 still apply.
    - An SDK that verifies signatures MUST re-fetch the JWKS **once** on an unknown `kid` (with a cooldown of about 30 s), and use the refreshed set for every token in that response.
-3. `at_hash`: checked when present and when the algorithm is ES*/RS*/PS*. VerifyX omits it for ML-DSA-65. A platform that cannot verify ML-DSA-65 fails with `unsupported_alg` and a message that recommends ES256 ID tokens for that client.
+3. `at_hash`: checked when present and when the algorithm is ES*/RS*/PS*. Sigilen omits it for ML-DSA-65. A platform that cannot verify ML-DSA-65 fails with `unsupported_alg` and a message that recommends ES256 ID tokens for that client.
 4. An ID token returned by a **refresh** MUST name the same `sub` and the same `auth_time` (when both are present) as the current session (OIDC Core §12.2). Otherwise the result is `invalid_token`, and the user is not switched.
 
 ## 4. Access token
@@ -56,7 +56,7 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
 1. **One refresh at a time, everywhere the refresh token is shared.**
    - That means within a process, across browser tabs (Web Locks), across an app and its extensions (iOS app groups), and across processes (Android).
    - Inside the lock, re-read the stored session first. If another holder already rotated the refresh token, use their result and don't refresh again.
-2. VerifyX rotates refresh tokens for public clients. The token you send is spent, and sending it again can revoke the whole grant. So:
+2. Sigilen rotates refresh tokens for public clients. The token you send is spent, and sending it again can revoke the whole grant. So:
    - never retry a refresh automatically;
    - if a successful refresh returns no new refresh token, clear the session.
 3. Clear the session **only** on `invalid_grant`, `invalid_client` or `unauthorized_client`, or on tokens that fail verification. On `invalid_target`, `invalid_scope`, a network error, a timeout or a 5xx: keep the session, surface the error code, and let the next call try again.
@@ -69,7 +69,7 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
 1. A grant handle is tied to one audience. It only ever attaches a token whose audience includes it.
 2. The handle's `fetch` (or interceptor) refuses a request to a different origin from the audience, unless the app listed that origin. It does not follow redirects while carrying the token.
 3. `hasScope` style checks are synchronous, never touch the network, and return false when the token is expired or missing.
-4. UserInfo: VerifyX will require an access token that was issued with `openid` and whose audience includes the issuer. Call it with the issuer-audience token, not an API token.
+4. UserInfo: Sigilen will require an access token that was issued with `openid` and whose audience includes the issuer. Call it with the issuer-audience token, not an API token.
 
 ## 7. Storage
 
@@ -127,7 +127,7 @@ Same capabilities and the same meaning on every platform, in that platform's nam
 
 ## 12. Conformance scenarios
 
-Every SDK has at least one automated test per scenario that applies to it. **The test name starts with the scenario ID** (`C-31 two holders share one refresh`), so CI and reviewers can find it. A PR that changes behavior lists the IDs it covers. "Tracked in" names the `verifyx-js` issue that brings the browser core into line. An empty cell means it already conforms.
+Every SDK has at least one automated test per scenario that applies to it. **The test name starts with the scenario ID** (`C-31 two holders share one refresh`), so CI and reviewers can find it. A PR that changes behavior lists the IDs it covers. "Tracked in" names the `sigilen-js` issue that brings the browser core into line. An empty cell means it already conforms.
 
 | ID | Scenario | Applies to | Tracked in |
 | --- | --- | --- | --- |
@@ -178,7 +178,7 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-86 | A passkey method keeps its device, transport, attestation, and usage fields. An export keeps `updated_at`. Verify sends `attestationResponse` and an optional name | all | |
 | C-87 | `hosted_url` is kept only when it is an account page on this issuer. Profile `errors` stay on the refusal | all | |
 
-## 13. VerifyX behavior to code against
+## 13. Sigilen behavior to code against
 
 - With no `resource`, the access token audience is the issuer. With a `resource`, the audience is that value. A refresh can only narrow to resources granted at sign-in, and asking for anything else is `invalid_target` (the refresh token is not spent).
 - Public clients always get a rotated refresh token. Reusing a spent one revokes the grant. The reuse grace is off by default.
