@@ -16,8 +16,8 @@ describe("runLocked", () => {
       active -= 1;
     };
     await Promise.all([
-      runLocked(left, lock, "verifyx:tracker", work),
-      runLocked(right, lock, "verifyx:tracker", work),
+      runLocked(left, lock, "sigilen:tracker", work),
+      runLocked(right, lock, "sigilen:tracker", work),
     ]);
     assert.equal(max, 1);
   });

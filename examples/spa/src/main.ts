@@ -15,16 +15,16 @@ import {
   type TokenSet,
   type User,
   type UserInfo,
-} from "@verifyx/auth";
+} from "@sigilen/auth";
 
-const CONFIG_KEY = "verifyx.example.config";
-const ACCOUNT_RETURN_KEY = "verifyx.example.account_return";
-const SSO_ACTIVE_KEY = "verifyx.example.sso_active";
-const SSO_CHECKED_TAB_KEY = "verifyx.example.sso_checked";
+const CONFIG_KEY = "sigilen.example.config";
+const ACCOUNT_RETURN_KEY = "sigilen.example.account_return";
+const SSO_ACTIVE_KEY = "sigilen.example.sso_active";
+const SSO_CHECKED_TAB_KEY = "sigilen.example.sso_checked";
 const BAG_KEY = "marlow.bag";
 const PLACED_KEY = "marlow.orders";
 const THEME_KEY = "marlow.theme";
-const SYNC_CHANNEL = "verifyx.example.sync";
+const SYNC_CHANNEL = "sigilen.example.sync";
 
 interface AppConfig {
   readonly issuer: string;
@@ -175,28 +175,28 @@ function currentAppPath(): string {
 function resolveInitialConfig(): AppConfig | null {
   const stored = readConfig();
   if (stored !== null) return stored;
-  const envIssuer = import.meta.env.VITE_VERIFYX_ISSUER?.trim() ?? "";
-  const envClient = import.meta.env.VITE_VERIFYX_CLIENT_ID?.trim() ?? "";
+  const envIssuer = import.meta.env.VITE_SIGILEN_ISSUER?.trim() ?? "";
+  const envClient = import.meta.env.VITE_SIGILEN_CLIENT_ID?.trim() ?? "";
   if (envIssuer.length > 0 && envClient.length > 0 && !envIssuer.includes("<tenant>")) {
     return {
       issuer: envIssuer,
       clientId: envClient,
       redirectUri: defaultRedirectUri(),
-      resource: import.meta.env.VITE_VERIFYX_RESOURCE?.trim() ?? "",
-      scope: import.meta.env.VITE_VERIFYX_SCOPE?.trim() || "openid profile email offline_access",
-      organization: import.meta.env.VITE_VERIFYX_ORGANIZATION?.trim() ?? "",
+      resource: import.meta.env.VITE_SIGILEN_RESOURCE?.trim() ?? "",
+      scope: import.meta.env.VITE_SIGILEN_SCOPE?.trim() || "openid profile email offline_access",
+      organization: import.meta.env.VITE_SIGILEN_ORGANIZATION?.trim() ?? "",
       storage: "memory",
-      dpop: parseDpopEnv(import.meta.env.VITE_VERIFYX_DPOP),
+      dpop: parseDpopEnv(import.meta.env.VITE_SIGILEN_DPOP),
       enableMyAccount: false,
-      par: parseBoolEnv(import.meta.env.VITE_VERIFYX_PAR),
-      jarm: parseBoolEnv(import.meta.env.VITE_VERIFYX_JARM),
+      par: parseBoolEnv(import.meta.env.VITE_SIGILEN_PAR),
+      jarm: parseBoolEnv(import.meta.env.VITE_SIGILEN_JARM),
     };
   }
   return null;
 }
 
 function relayPopupCallback(): boolean {
-  if (window.name === "verifyx-login" && window.opener !== null && isAuthorizationCallback(location.href)) {
+  if (window.name === "sigilen-login" && window.opener !== null && isAuthorizationCallback(location.href)) {
     const callbackUrl = location.href;
     history.replaceState(null, "", location.pathname);
     window.opener.postMessage({ type: "authorization_response", url: callbackUrl }, location.origin);
@@ -333,7 +333,7 @@ async function bootClient(auth: AuthClient, isInitialBoot: boolean): Promise<voi
         pendingSsoSync = false;
         ssoSyncBanner.hidden = true;
         syncChannel?.postMessage({ type: "signed-in" });
-        showToast("Signed in with VerifyX.");
+        showToast("Signed in with Sigilen.");
       } else if (result.silent === true) {
         localStorage.removeItem(SSO_ACTIVE_KEY);
         sessionStorage.setItem(SSO_CHECKED_TAB_KEY, "1");
@@ -845,7 +845,7 @@ async function triggerSignIn(): Promise<void> {
   } catch (error) {
     setSigningIn(false);
     showGlobalError(error, {
-      title: "Unable to open VerifyX sign-in",
+      title: "Unable to open Sigilen sign-in",
       actionLabel: "Tenant setup",
       onAction: () => openSetupDialog(),
     });
@@ -1347,7 +1347,7 @@ async function renderOrders(): Promise<void> {
 }
 
 function apiTargetUrl(): string {
-  const envApi = import.meta.env.VITE_VERIFYX_API?.trim() ?? "";
+  const envApi = import.meta.env.VITE_SIGILEN_API?.trim() ?? "";
   if (envApi.length > 0) return envApi;
   return activeConfig?.resource ?? "";
 }
@@ -1847,7 +1847,7 @@ function webAuthnCreationOptions(raw: Readonly<Record<string, unknown>>): Public
   }
   const rpObj = raw["rp"];
   const rpRecord = typeof rpObj === "object" && rpObj !== null ? (rpObj as Record<string, unknown>) : {};
-  const rpName = typeof rpRecord["name"] === "string" ? rpRecord["name"] : "VerifyX";
+  const rpName = typeof rpRecord["name"] === "string" ? rpRecord["name"] : "Sigilen";
   const rpId = typeof rpRecord["id"] === "string" ? rpRecord["id"] : undefined;
   const paramsRaw = Array.isArray(raw["pubKeyCredParams"]) ? raw["pubKeyCredParams"] : [{ type: "public-key", alg: -7 }];
   const pubKeyCredParams: PublicKeyCredentialParameters[] = [];
@@ -2175,7 +2175,7 @@ async function exportMyAccountData(auth: AuthClient): Promise<void> {
     const link = document.createElement("a");
     link.href = url;
     const safeUser = exported.profile.username.replace(/[^A-Za-z0-9._-]/g, "_") || "user";
-    link.download = `verifyx-account-export-${safeUser}.json`;
+    link.download = `sigilen-account-export-${safeUser}.json`;
     link.click();
     URL.revokeObjectURL(url);
     showToast("Account data exported.");
@@ -2185,7 +2185,7 @@ async function exportMyAccountData(auth: AuthClient): Promise<void> {
 }
 
 async function deleteMyAccount(auth: AuthClient): Promise<void> {
-  if (!window.confirm("Permanently delete your VerifyX account? This cannot be undone.")) return;
+  if (!window.confirm("Permanently delete your Sigilen account? This cannot be undone.")) return;
   try {
     await auth.account.deleteAccount();
     localStorage.removeItem(SSO_ACTIVE_KEY);
@@ -2423,7 +2423,7 @@ function tenantFetch(issuer: string): typeof fetch {
       if (init?.headers !== undefined) {
         new Headers(init.headers).forEach((value, key) => headers.set(key, value));
       }
-      headers.set("x-verifyx-target", url);
+      headers.set("x-sigilen-target", url);
       const method = init?.method ?? (input instanceof Request ? input.method : undefined);
       return fetch(`/__tenant-proxy?target=${encodeURIComponent(url)}`, {
         ...init,
@@ -2468,7 +2468,7 @@ function safeHost(url: string): string {
 }
 
 function tokenCacheKey(config: AppConfig): string {
-  return `verifyx.session.${config.issuer}::${config.clientId}`;
+  return `sigilen.session.${config.issuer}::${config.clientId}`;
 }
 
 function initTheme(): void {
@@ -2679,12 +2679,12 @@ function configFromForm(): AppConfig {
 }
 
 function applyEnvDefaultsToForm(): void {
-  const issuer = import.meta.env.VITE_VERIFYX_ISSUER;
-  const clientId = import.meta.env.VITE_VERIFYX_CLIENT_ID;
-  const resource = import.meta.env.VITE_VERIFYX_RESOURCE;
-  const scope = import.meta.env.VITE_VERIFYX_SCOPE;
-  const org = import.meta.env.VITE_VERIFYX_ORGANIZATION;
-  const dpop = parseDpopEnv(import.meta.env.VITE_VERIFYX_DPOP);
+  const issuer = import.meta.env.VITE_SIGILEN_ISSUER;
+  const clientId = import.meta.env.VITE_SIGILEN_CLIENT_ID;
+  const resource = import.meta.env.VITE_SIGILEN_RESOURCE;
+  const scope = import.meta.env.VITE_SIGILEN_SCOPE;
+  const org = import.meta.env.VITE_SIGILEN_ORGANIZATION;
+  const dpop = parseDpopEnv(import.meta.env.VITE_SIGILEN_DPOP);
   if (issuer !== undefined && issuer.length > 0 && !issuer.includes("<tenant>")) fields.issuer.value = issuer;
   if (clientId !== undefined && clientId.length > 0 && !clientId.includes("<client-id>")) fields.clientId.value = clientId;
   if (resource !== undefined && resource.length > 0) fields.resource.value = resource;
@@ -2692,8 +2692,8 @@ function applyEnvDefaultsToForm(): void {
   if (org !== undefined && org.length > 0) fields.organization.value = org;
   const dpopRadio = form.querySelector<HTMLInputElement>(`input[name="dpop"][value="${dpop}"]`);
   if (dpopRadio !== null) dpopRadio.checked = true;
-  enableParInput.checked = parseBoolEnv(import.meta.env.VITE_VERIFYX_PAR);
-  enableJarmInput.checked = parseBoolEnv(import.meta.env.VITE_VERIFYX_JARM);
+  enableParInput.checked = parseBoolEnv(import.meta.env.VITE_SIGILEN_PAR);
+  enableJarmInput.checked = parseBoolEnv(import.meta.env.VITE_SIGILEN_JARM);
 }
 
 function applyConfigToForm(config: AppConfig): void {

@@ -1,9 +1,9 @@
 ---
-description: VerifyX SDK rules. Always read AGENTS.md and CONTRACT.md before editing.
+description: Sigilen SDK rules. Always read AGENTS.md and CONTRACT.md before editing.
 alwaysApply: true
 ---
 
-Before any edit in this repository, read `AGENTS.md` (how to work here) and `CONTRACT.md` (the protocol and security rules every VerifyX SDK follows). They override your defaults.
+Before any edit in this repository, read `AGENTS.md` (how to work here) and `CONTRACT.md` (the protocol and security rules every Sigilen SDK follows). They override your defaults.
 
 Non-negotiable:
 - Work from a GitHub issue. If it says "Blocked by #N" and #N is not merged, stop and say so.

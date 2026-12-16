@@ -1,7 +1,7 @@
 import { SignJWT, calculateJwkThumbprint, exportJWK } from "jose";
 import { encodeBase64Url } from "./base64url.js";
 
-const DB_NAME = "verifyx-dpop";
+const DB_NAME = "sigilen-dpop";
 const STORE = "keys";
 
 export interface DpopProofInput {

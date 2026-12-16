@@ -98,13 +98,13 @@
       </div>
 
       <div id="sso-sync-banner" class="banner" role="status" hidden>
-        <span id="sso-sync-text">A VerifyX session is active in another tab.</span>
+        <span id="sso-sync-text">A Sigilen session is active in another tab.</span>
         <button id="sso-resume-btn" class="small-btn" type="button">Resume session</button>
       </div>
 
       <div class="page-head">
         <div>
-          <p class="kicker">Home goods · VerifyX OAuth 2.1 Sample</p>
+          <p class="kicker">Home goods · Sigilen OAuth 2.1 Sample</p>
           <h1 id="content" tabindex="-1">The winter edit</h1>
         </div>
         <div id="connection-badge" class="connection-badge" hidden>
@@ -290,7 +290,7 @@
             </div>
 
             <div id="orders-guest">
-              <p class="lede">Sign in with VerifyX to see your placed orders and query your protected API resource.</p>
+              <p class="lede">Sign in with Sigilen to see your placed orders and query your protected API resource.</p>
               <button type="button" data-action="sign-in">Sign in</button>
             </div>
 
@@ -325,7 +325,7 @@
 
         <div id="account-guest" class="panel empty-panel">
           <h2>Sign in to view your session</h2>
-          <p class="lede">Authenticate with your VerifyX tenant to inspect ID &amp; access claims, test <code>hasScope()</code>, call UserInfo, and verify token isolation across tabs.</p>
+          <p class="lede">Authenticate with your Sigilen tenant to inspect ID &amp; access claims, test <code>hasScope()</code>, call UserInfo, and verify token isolation across tabs.</p>
           <div class="action-row">
             <button type="button" data-action="sign-in">Sign in</button>
             <button class="quiet" type="button" data-action="open-setup">Tenant setup</button>
@@ -678,7 +678,7 @@
       <div class="dialog-head">
         <div>
           <h2 id="setup-title">Tenant setup</h2>
-          <p class="hint">Configure any VerifyX public client. Settings sync across tabs without storing tokens in <code>localStorage</code>.</p>
+          <p class="hint">Configure any Sigilen public client. Settings sync across tabs without storing tokens in <code>localStorage</code>.</p>
         </div>
         <button id="setup-close" class="icon-btn" type="button" aria-label="Close tenant setup">
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -690,7 +690,7 @@
       <form id="setup" method="post" action="/" novalidate>
         <div class="field">
           <label for="issuer">Issuer URL <span aria-hidden="true">*</span></label>
-          <p id="issuer-hint" class="hint">Your tenant issuer, e.g. <code>https://&lt;tenant&gt;.verifyx.example</code>.</p>
+          <p id="issuer-hint" class="hint">Your tenant issuer, e.g. <code>https://&lt;tenant&gt;.sigilen.example</code>.</p>
           <input
             id="issuer"
             name="issuer"
@@ -702,7 +702,7 @@
             autocorrect="off"
             spellcheck="false"
             enterkeyhint="next"
-            placeholder="https://<tenant>.verifyx.example"
+            placeholder="https://<tenant>.sigilen.example"
             aria-describedby="issuer-hint"
             aria-invalid="false"
             data-error="issuer-error"
@@ -755,7 +755,7 @@
 
         <div class="field">
           <label for="redirect">Redirect URI <span aria-hidden="true">*</span></label>
-          <p id="redirect-hint" class="hint">Register this exact URL on your VerifyX client.</p>
+          <p id="redirect-hint" class="hint">Register this exact URL on your Sigilen client.</p>
           <div class="input-with-btn">
             <input
               id="redirect"

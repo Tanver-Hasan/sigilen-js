@@ -1,4 +1,4 @@
-# Design of @verifyx/auth
+# Design of @sigilen/auth
 
 This package is the core client. A React adapter, when it exists, should call `subscribe`, `getSnapshot`, and `getServerSnapshot` and add nothing to the protocol.
 
@@ -10,7 +10,7 @@ What this package follows:
 
 - Authorization code with S256 PKCE ([RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)). No implicit grant. No client secret in a document.
 - Exact redirect URI, `state`, and `nonce`. The callback `iss` is required when discovery sets `authorization_response_iss_parameter_supported` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)).
-- Resource indicators ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)). The client treats the access token as opaque. VerifyX may still issue an `at+JWT` ([RFC 9068](https://www.rfc-editor.org/rfc/rfc9068)); this client does not read it to decide expiry, scope, or audience.
+- Resource indicators ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)). The client treats the access token as opaque. Sigilen may still issue an `at+JWT` ([RFC 9068](https://www.rfc-editor.org/rfc/rfc9068)); this client does not read it to decide expiry, scope, or audience.
 - Pushed authorization requests ([RFC 9126](https://www.rfc-editor.org/rfc/rfc9126)), DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)), rich authorization requests ([RFC 9396](https://www.rfc-editor.org/rfc/rfc9396)), and JWT authorization responses (JARM).
 - Memory is the token store. RFC 10017 treats memory as the safest place a JavaScript client can keep a token. When the app does not pass a `tokenCache`, the refresh token is kept in a Web Worker and is removed from every token response before the page sees it. The access token still lives in the page, and a reload still drops both. `sessionTokenCache()` is an explicit opt-in for a tab, with that limit stated. There is no `localStorage` helper. A worker does not stop an XSS script from calling `getGrant()` or from starting a new code flow.
 - A service worker that holds tokens is not used. RFC 10017 says that pattern does not stop an attacker who can start a new code grant from the page.
@@ -25,11 +25,11 @@ What this package follows:
 | [Okta Auth JS](https://github.com/okta/okta-auth-js) | PKCE by default. Renew when the token is read, not on a timer. | Their storage menu includes `localStorage` and cookies. Their security note still allows `localStorage` for UX. This client does not. |
 | [Microsoft Entra, MSAL.js](https://github.com/AzureAD/microsoft-authentication-library-for-js) | `handleRedirect` on every load, returning null when the URL is not a callback. Public clients, PKCE, no client secret. | Cache default of `sessionStorage`, and the `localStorage` option. Silent iframe renew. |
 | [Ping Identity](https://github.com/pingidentity/ping-oidc-client-sdk) | PKCE is the default. Session storage is one of the token stores. Their ForgeRock SDK documents the same `sessionStorage` / `localStorage` choice and treats local storage as the compatibility default. | `storageType: "local"` as the default. The worker store falls back to local storage. A web-worker token store is not used here: [RFC 10017](https://www.rfc-editor.org/rfc/rfc10017) does not treat it as protection against a new code grant. |
-| [Clerk](https://clerk.com/docs/guides/how-clerk-works/overview) | A session that outlives one access token. `getToken()` as the way to obtain a token. `useSyncExternalStore` plus a server snapshot. | A proprietary session API. VerifyX is an OAuth 2.1 / OpenID Connect issuer. |
+| [Clerk](https://clerk.com/docs/guides/how-clerk-works/overview) | A session that outlives one access token. `getToken()` as the way to obtain a token. `useSyncExternalStore` plus a server snapshot. | A proprietary session API. Sigilen is an OAuth 2.1 / OpenID Connect issuer. |
 | [Descope](https://docs.descope.com/getting-started/frontend/spa) | Production refresh tokens in an `HttpOnly` `SameSite=Strict` cookie on a custom domain. The browser SDK is not the authorization authority. | Their response-body `localStorage` mode. That is not the production path. |
 | [WorkOS AuthKit](https://github.com/workos/authkit-nextjs) | Refresh when the tab becomes visible, focused, or online. A thin browser client. A sealed `HttpOnly` cookie when a server renders. | Sealed cookies in this package. That belongs in a second, server-side package. |
 
-## What VerifyX requires
+## What Sigilen requires
 
 These come from the authorization server, not from a generic OAuth sketch:
 
@@ -59,7 +59,7 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **PAR is the authorize request when the issuer requires it.** The token endpoint still sees the code and the PKCE verifier. The browser is redirected with `client_id` and `request_uri` only. A missing endpoint fails closed.
 
-**No client secret.** This package does not have a confidential-client mode. `clientSecret` throws `client_secret_unsupported`. Server apps belong in `@verifyx/server`.
+**No client secret.** This package does not have a confidential-client mode. `clientSecret` throws `client_secret_unsupported`. Server apps belong in `@sigilen/server`.
 
 **UserInfo is a copy of known claims.** `fetchUser()` returns `sub`, name, email, and phone claims. It drops every other field so a surprising claim is not treated as application state.
 
@@ -83,7 +83,7 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 ## Not this package
 
-- JAR. A browser must not hold the client private key. That belongs in `@verifyx/server`.
+- JAR. A browser must not hold the client private key. That belongs in `@sigilen/server`.
 - CIBA, the device grant, and token exchange. Those are not a browser sign-in.
 - A server helper that calls AuthZEN with a client-credentials token.
 - A back-end-for-frontend that keeps the refresh token in an `HttpOnly` cookie. That is a second package.

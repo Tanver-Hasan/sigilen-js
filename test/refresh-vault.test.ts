@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createRefreshVault, emptyVaultState, handleVaultMessage, refreshVaultWorkerSource, type VaultState } from "../src/refresh-vault.js";
 
-const ISSUER = "https://acme.verifyx.example";
+const ISSUER = "https://acme.sigilen.example";
 
 describe("refresh vault", () => {
   it("stores a refresh token and never returns it", async () => {

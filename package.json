@@ -1,7 +1,7 @@
 {
-  "name": "@verifyx/auth",
+  "name": "@sigilen/auth",
   "version": "0.1.0-alpha.0",
-  "description": "Framework-agnostic TypeScript client for VerifyX sign-in and scoped API access.",
+  "description": "Framework-agnostic TypeScript client for Sigilen sign-in and scoped API access.",
   "type": "module",
   "license": "MIT",
   "devEngines": {
@@ -44,6 +44,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Tanver-Hasan/verifyx-js.git"
+    "url": "git+https://github.com/Tanver-Hasan/sigilen-js.git"
   }
 }
