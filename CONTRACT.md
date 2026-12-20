@@ -280,7 +280,7 @@ Section 1's second bullet, section 2 items 2 to 4, 6 and 7, sections 3 and 10, a
     - Then delete the matching sessions and answer 200. Anything else gets 400.
     - It needs a session store.
 11. **Protected pages:** a browser `GET` without a session is redirected to sign-in with its path as the return path. Any other request gets 401.
-12. **Sign-up** sends `prompt=create` (OpenID Connect Initiating User Registration 1.0).
+12. **Sign-up** sends `screen_hint=signup`. Sigilen then opens its sign-up page when open sign-up is enabled and `prompt` is not `login`.
 
 ### 14.4 Server SDK scenarios
 
@@ -326,7 +326,7 @@ Same rules as section 12: the test name starts with the ID.
 | SV-12 | Sign-out: cookies cleared, store entry deleted, refresh token revoked (failure ignored), end-session redirect with `id_token_hint`, `client_id`, `post_logout_redirect_uri` | server login |
 | SV-13 | Back-channel logout token checked (signature, `typ`, `iss`, `aud`, lifetime, `events`, `sub`/`sid`, no `nonce`, replayed `jti`) → sessions deleted; anything else 400 | server login |
 | SV-14 | Protected page: browser `GET` → sign-in redirect with return path; other requests → 401 | server login |
-| SV-15 | Sign-up sends `prompt=create` | server login |
+| SV-15 | Sign-up sends `screen_hint=signup`, in the PAR body when PAR is used | server login |
 | SV-16 | Store mode: the cookie carries only an encrypted session id; sign-out and back-channel logout delete the stored session | server login |
 | SV-17 | Hono adapter (routes, context, cookies committed on the response, configuration from the Worker `env`) and Express adapter (routes, `req` context, cookies set before headers are sent) | server login |
 
@@ -337,6 +337,7 @@ Same rules as section 12: the test name starts with the ID.
 - Discovery advertises `pushed_authorization_request_endpoint`, `end_session_endpoint`, `revocation_endpoint`, `introspection_endpoint`, and `backchannel_logout_supported`.
 - Refresh tokens rotate unless the client turns rotation off. The token sent is always spent.
 - A refresh returns an access token only when the grant named a resource or audience.
+- `screen_hint=signup`, sent in the query, PAR or a request object, opens the sign-up page when open sign-up is enabled and `prompt` is not `login`.
 - `/logout` ends the browser session without a confirmation page when it gets a valid `id_token_hint` for that session. `post_logout_redirect_uri` must be registered.
 - Logout tokens are `typ` `logout+jwt`, live 120 seconds, carry `sub` and/or `sid`, and never carry `nonce`.
 - Access tokens are RFC 9068 JWTs (`typ` `at+JWT`, ES256 or RS256). Revocation is visible only through introspection, so an API that checks locally keeps accepting a revoked token until it expires.
