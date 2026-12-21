@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.1
+
+- The package is renamed from `@verifyx/auth` to `@sigilen/auth` (the alpha.0 tarball was `verifyx-auth-0.1.0-alpha.0.tgz`; this one is `sigilen-auth-0.1.0-alpha.1.tgz`). VerifyX references throughout are now Sigilen.
+- CONTRACT.md gains the server-SDK rules and scenario IDs (§14) that the server SDKs test against, including `screen_hint=signup` for server-side sign-up. No change to this package's behavior.
+- CI falls back to the local runner pool when hosted runners are refused.
+
 ## 0.1.0-alpha.0
 
 - `client.account` calls `/me/v1` on `{issuer}/me/`. A step-up is one popup and one retry. Hosted links cover the account home, profile, security, passkey, password, email, phone, sessions, apps, and deletion pages. `passkeyEndpoints()` reads enroll and manage URLs from the issuer. A passkey method and a profile attribute keep the server's fields. `hosted_url` is kept only for an account page on that issuer.
