@@ -24,6 +24,12 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
    - Use the **system browser**: Android Custom Tabs, iOS `ASWebAuthenticationSession`. Never an embedded WebView.
    - Use a claimed HTTPS redirect (Android App Links, iOS Universal Links) where the app can claim one. Otherwise use a private-use scheme in reverse-domain form (`com.example.app:/callback`).
 9. Framework adapters add no protocol logic. They call the core.
+10. Native credential start (native SDKs, optional): when discovery has `native_authorization_endpoint`, an SDK MAY prove who the person is with an ID token from the platform's own sign-in sheet (Sign in with Apple, Sign in with Google) instead of the provider's web page.
+    - The SDK creates the transaction of item 3 first, then posts the code-flow parameters (`response_type=code`, S256 challenge, `state`, `nonce`, exact `redirect_uri`), the `connection` and the provider ID token as `subject_token` to that endpoint. The endpoint MUST be on the issuer's origin.
+    - The nonce given to the platform sheet is `base64url(SHA-256("sigilen-native-v1." + client_id + "." + code_challenge))`, without padding.
+    - The answer is an authorization `code` with `state` and `iss`, checked as items 3 and 4 require and redeemed with the verifier like any other code; or a `continue_uri`, which MUST be on the issuer's origin and is opened in the system browser (item 8), ending in the normal redirect for the same transaction.
+    - Tokens still come only from the authorization code grant (item 1). `interaction_required`, `invalid_request` or a missing endpoint MAY fall back to the browser sign-in with `connection`, without sending the provider token again.
+    - The provider ID token is covered by section 1: never logged, stored, or put in errors or state.
 
 ## 3. ID token
 
@@ -124,6 +130,7 @@ Same capabilities and the same meaning on every platform, in that platform's nam
 | Session state | `subscribe` / `getSnapshot` (no tokens) | `StateFlow<SessionSnapshot>` | `AsyncStream<SessionSnapshot>` / `@Observable` |
 | Dispose | `destroy()` | `close()` | `invalidate()` |
 | My Account | `account` on `{issuer}/me/` | same methods | same methods |
+| Native credential sign-in | not applicable | `prepareNativeLogin(options)` / `completeNativeLogin(activity, attempt, idToken, connection)` | `startNativeLogin(.apple(connection:))`, `prepareNativeLogin(options)` / `completeNativeLogin(attempt, idToken:connection:)` |
 
 ## 12. Conformance scenarios
 
@@ -177,6 +184,11 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-85 | `GET /.well-known/passkey-endpoints` returns `enroll` and `manage` on the issuer. Any other origin is refused | all | |
 | C-86 | A passkey method keeps its device, transport, attestation, and usage fields. An export keeps `updated_at`. Verify sends `attestationResponse` and an optional name | all | |
 | C-87 | `hosted_url` is kept only when it is an account page on this issuer. Profile `errors` stay on the refusal | all | |
+| C-90 | Native request carries the code-flow parameters (`response_type=code`, S256 challenge, `state`, `nonce`, exact `redirect_uri`), `connection` and `subject_token`, and no secret | native | |
+| C-91 | Provider nonce derived from `client_id` and `code_challenge`: `tracker-ios` and `E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM` give `6H1bruj7ULZEYJ4VridihYdXOFwWUYYvBUI_uRnEOng` | native | |
+| C-92 | A `code` answer is redeemed with the stored verifier; a `state` or `iss` mismatch is refused; the transaction is consumed | native | |
+| C-93 | A `continue_uri` off the issuer origin is refused; on the issuer it opens the system browser and the redirect completes the same transaction | native | |
+| C-94 | The provider ID token never appears in snapshots, errors, logs or storage; `interaction_required` falls back to the browser sign-in | native | |
 
 ## 13. Sigilen behavior to code against
 
@@ -184,6 +196,7 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 - Public clients always get a rotated refresh token. Reusing a spent one revokes the grant. The reuse grace is off by default.
 - The token response includes `scope`.
 - Tenants may sign ID tokens with ES256, RS256 or ML-DSA-65 per client. `at_hash` is omitted for ML-DSA-65.
+- `native_authorization_endpoint` (`{issuer}/authorize/native`) is in discovery. It accepts an Apple or Google ID token only for a connection whose native sign-in the administrator switched on, checks its audience and nonce, and accepts each token once. A client that requires PAR or signed requests gets `invalid_request`.
 - Successful redirects include `iss`. Discovery may require PAR. DPoP-bound clients get a `use_dpop_nonce` challenge on the first token request.
 - Public clients that send a DPoP proof get a refresh token bound to that key, and later refreshes need the same key.
 
