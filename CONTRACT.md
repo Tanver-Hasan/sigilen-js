@@ -30,6 +30,7 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
     - The answer is an authorization `code` with `state` and `iss`, checked as items 3 and 4 require and redeemed with the verifier like any other code; or a `continue_uri`, which MUST be on the issuer's origin and is opened in the system browser (item 8), ending in the normal redirect for the same transaction.
     - Tokens still come only from the authorization code grant (item 1). `interaction_required`, `invalid_request` or a missing endpoint MAY fall back to the browser sign-in with `connection`, without sending the provider token again.
     - The provider ID token is covered by section 1: never logged, stored, or put in errors or state.
+    - Sign in with Apple returns an authorization code next to the ID token. When it does, the SDK sends that code in the same request as `provider_authorization_code`. It is never sent for another provider, and no discovery check is needed: a server that does not know the field ignores it. It is a secret like the provider ID token: never logged, stored, or put in errors or state.
 
 ## 3. ID token
 
@@ -189,6 +190,7 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 | C-92 | A `code` answer is redeemed with the stored verifier; a `state` or `iss` mismatch is refused; the transaction is consumed | native | |
 | C-93 | A `continue_uri` off the issuer origin is refused; on the issuer it opens the system browser and the redirect completes the same transaction | native | |
 | C-94 | The provider ID token never appears in snapshots, errors, logs or storage; `interaction_required` falls back to the browser sign-in | native | |
+| C-95 | Native Apple sign-in sends `provider_authorization_code` when Apple returns one; it never appears in snapshots, errors, logs or storage, and is not sent for other providers | native | |
 
 ## 13. Sigilen behavior to code against
 
@@ -197,6 +199,7 @@ Every SDK has at least one automated test per scenario that applies to it. **The
 - The token response includes `scope`.
 - Tenants may sign ID tokens with ES256, RS256 or ML-DSA-65 per client. `at_hash` is omitted for ML-DSA-65.
 - `native_authorization_endpoint` (`{issuer}/authorize/native`) is in discovery. It accepts an Apple or Google ID token only for a connection whose native sign-in the administrator switched on, checks its audience and nonce, and accepts each token once. A client that requires PAR or signed requests gets `invalid_request`.
+- `provider_authorization_code` on that endpoint is optional and for Apple only. Sigilen exchanges it with Apple, so that it can revoke Apple's tokens when the person deletes their account.
 - Successful redirects include `iss`. Discovery may require PAR. DPoP-bound clients get a `use_dpop_nonce` challenge on the first token request.
 - Public clients that send a DPoP proof get a refresh token bound to that key, and later refreshes need the same key.
 
