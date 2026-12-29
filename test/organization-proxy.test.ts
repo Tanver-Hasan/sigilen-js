@@ -76,7 +76,7 @@ describe("organization api proxy", () => {
     });
   }
 
-  it("refuses an address outside the organization api without calling anyone", async () => {
+  it("OP-01 refuses an address outside the organization api without calling anyone", async () => {
     let sessions = 0;
     const { proxy, sent } = proxyWith(() => jsonResponse({}), {
       session: () => {
@@ -116,13 +116,13 @@ describe("organization api proxy", () => {
     assert.equal(sessions, 0);
   });
 
-  it("keeps one id one segment", async () => {
+  it("OP-01 keeps one id one segment", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse(wire.member));
     await proxy(request(`${BASE}/members/user%7C1%3Aa%40b`));
     assert.equal(sent[0]?.url, `${ISSUER}/org/v1/members/user%7C1%3Aa%40b`);
   });
 
-  it("refuses a method and a query parameter the route does not take", async () => {
+  it("OP-01 refuses a method and a query parameter the route does not take", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse({}));
     for (const method of ["PUT", "OPTIONS", "HEAD"]) assert.equal((await proxy(request(`${BASE}/members`, { method }))).status, 405, method);
     for (const query of ["access_token=x", "cursor=a&cursor=b", `search=${"a".repeat(513)}`, "client_id=other"]) {
@@ -131,7 +131,7 @@ describe("organization api proxy", () => {
     assert.equal(sent.length, 0);
   });
 
-  it("refuses a call that another site made the browser send", async () => {
+  it("OP-02 refuses a call that another site made the browser send", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse({}));
     const url = `${APP}${BASE}/members/u1`;
     const attempts: RequestInit[] = [
@@ -146,7 +146,7 @@ describe("organization api proxy", () => {
     assert.equal((await proxy(request(`${BASE}/members`, { headers: { "sec-fetch-site": "same-origin" } }))).status, 200);
   });
 
-  it("sends only the request headers on its list", async () => {
+  it("OP-03 sends only the request headers on its list", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse(wire.role, 201));
     await proxy(
       request(`${BASE}/roles`, {
@@ -173,7 +173,7 @@ describe("organization api proxy", () => {
     });
   });
 
-  it("C-60 hands on only the response headers on its list", async () => {
+  it("OP-03 C-60 hands on only the response headers on its list", async () => {
     const { proxy } = proxyWith(() =>
       jsonResponse(wire.member, 200, {
         "set-cookie": "sid=1",
@@ -194,7 +194,7 @@ describe("organization api proxy", () => {
     });
   });
 
-  it("refuses a body that is no JSON object, or too large, whatever length it states", async () => {
+  it("OP-04 refuses a body that is no JSON object, or too large, whatever length it states", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse({}), { maxRequestBytes: 64 });
     const attempts: [RequestInit & { duplex?: "half" }, number][] = [
       [{ method: "POST", body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } }, 415],
@@ -210,7 +210,7 @@ describe("organization api proxy", () => {
     assert.equal(sent.length, 0);
   });
 
-  it("C-42 refuses a redirect, a page, an answer that is no JSON object and one that is too large", async () => {
+  it("OP-04 C-42 refuses a redirect, a page, an answer that is no JSON object and one that is too large", async () => {
     const answers: (() => Response)[] = [
       () => new Response(null, { status: 302, headers: { location: "https://evil.example/" } }),
       () => new Response("<h1>hi</h1>", { headers: { "content-type": "text/html" } }),
@@ -230,7 +230,7 @@ describe("organization api proxy", () => {
     }
   });
 
-  it("gives up after its time, whoever is slow", async () => {
+  it("OP-04 gives up after its time, whoever is slow", async () => {
     const never = () => new Promise<never>(() => undefined);
     const slow = [
       proxyWith(never, { timeoutMs: 20 }),
@@ -243,7 +243,7 @@ describe("organization api proxy", () => {
     clearInterval(alive);
   });
 
-  it("passes the step-up challenge on, and says no more than sign in for any other 401", async () => {
+  it("OP-05 passes the step-up challenge on, and says no more than sign in for any other 401", async () => {
     const challenge = 'DPoP error="insufficient_user_authentication", acr_values="phr", max_age="600"';
     const stepUp = proxyWith(() => jsonResponse({ error: "insufficient_user_authentication" }, 401, { "www-authenticate": challenge }));
     const asked = await stepUp.proxy(request(`${BASE}/members/u1`, { method: "DELETE" }));
@@ -258,7 +258,7 @@ describe("organization api proxy", () => {
     assert.equal(ended.sent.length, 2);
   });
 
-  it("passes a held change and a refusal on as they are", async () => {
+  it("OP-05 passes a held change and a refusal on as they are", async () => {
     const held = await proxyWith(() => jsonResponse({ approval_id: "oca_1" }, 202)).proxy(request(`${BASE}/domains/d1`, { method: "DELETE" }));
     assert.deepEqual([held.status, await held.json()], [202, { approval_id: "oca_1" }]);
     const refused = await proxyWith(() => jsonResponse({ error: "last_admin", request_id: "r" }, 409)).proxy(request(`${BASE}/members/u1`, { method: "DELETE" }));
@@ -267,7 +267,7 @@ describe("organization api proxy", () => {
     assert.equal(empty.status, 204);
   });
 
-  it("never lets a one-time secret through: those routes hand off", async () => {
+  it("OP-06 never lets a one-time secret through: those routes hand off", async () => {
     const { proxy, sent } = proxyWith(() => jsonResponse({ token: "one-time" }, 201));
     for (const { method, path, section } of HOSTED_ROUTES) {
       const response = await proxy(request(`${BASE}${path.replace("{step}", "switch").replace(/\{\w+\}/g, "x1")}`, json({}, method)));
@@ -282,12 +282,12 @@ describe("organization api proxy", () => {
     assert.equal((await response.text()).includes("one-time"), false);
   });
 
-  it("refuses a hand-off address that is not on the issuer", async () => {
+  it("OP-06 refuses a hand-off address that is not on the issuer", async () => {
     const { proxy } = proxyWith(() => jsonResponse({ url: "https://evil.example/org-portal/go?handoff=x", expires_in: 120 }));
     assert.equal((await proxy(request(`${BASE}/handoffs`, json({ section: "sso", return_url: `${APP}/` })))).status, 502);
   });
 
-  it("says who has to act when there is no token, and nothing more", async () => {
+  it("OP-05 says who has to act when there is no token, and nothing more", async () => {
     const cases: [string | null, number, string][] = [
       [null, 401, "login_required"],
       ["invalid_grant", 401, "login_required"],
@@ -410,7 +410,7 @@ async function signIn(sigilen: Awaited<ReturnType<typeof fakeSigilen>>, client: 
 }
 
 describe("server auth client behind the proxy", () => {
-  it("signs in, calls with the server's key, refreshes a refused token once and shows the page no token", async () => {
+  it("OP-07 signs in, calls with the server's key, refreshes a refused token once and shows the page no token", async () => {
     const sigilen = await fakeSigilen();
     const client = await clientFor(sigilen.fetchImpl);
     const url = await signIn(sigilen, client);
@@ -438,7 +438,7 @@ describe("server auth client behind the proxy", () => {
     assert.equal(shown.includes("RT-"), false);
   });
 
-  it("keeps the session of everyone else, and the server's key, when one person signs out", async () => {
+  it("OP-07 keeps the session of everyone else, and the server's key, when one person signs out", async () => {
     const sigilen = await fakeSigilen();
     const dpopKey = await serverKey();
     const [ada, bo] = [await clientFor(sigilen.fetchImpl, { dpopKey }), await clientFor(sigilen.fetchImpl, { dpopKey })];
@@ -453,7 +453,7 @@ describe("server auth client behind the proxy", () => {
     assert.equal(new Set(sigilen.forms.map(({ jkt }) => jkt)).size, 1);
   });
 
-  it("sends a new client assertion with every request", async () => {
+  it("SV-02 sends a new client assertion with every request", async () => {
     const sigilen = await fakeSigilen();
     let made = 0;
     const client = await clientFor(sigilen.fetchImpl, {
@@ -465,6 +465,25 @@ describe("server auth client behind the proxy", () => {
     assert.equal(sigilen.forms[0]?.authorization, null);
   });
 
+  it("SV-01 pushes the sign-in whenever the issuer takes that, and the browser sees no part of it", async () => {
+    const sigilen = await fakeSigilen();
+    const pushed: { readonly authorization: string | null; readonly body: URLSearchParams }[] = [];
+    const client = await clientFor(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return jsonResponse(discoveryDocument({ dpop_signing_alg_values_supported: ["ES256"], pushed_authorization_request_endpoint: `${ISSUER}/par` }));
+      }
+      if (url !== `${ISSUER}/par`) return sigilen.fetchImpl(input, init);
+      pushed.push({ authorization: new Headers(init?.headers).get("authorization"), body: new URLSearchParams(String(init?.body)) });
+      return jsonResponse({ request_uri: "urn:ietf:params:oauth:request_uri:r1", expires_in: 60 }, 201);
+    });
+    const url = new URL(await client.loginUrl({ organization: "acme" }));
+    assert.deepEqual([...url.searchParams.keys()], ["client_id", "request_uri"]);
+    assert.match(pushed[0]?.authorization ?? "", /^Basic /);
+    assert.equal(pushed[0]?.body.get("organization"), "acme");
+    assert.equal(pushed[0]?.body.get("code_challenge_method"), "S256");
+  });
+
   it("gives every caller its own sign-in address", async () => {
     const sigilen = await fakeSigilen();
     const client = await clientFor(sigilen.fetchImpl);
@@ -472,7 +491,7 @@ describe("server auth client behind the proxy", () => {
     assert.deepEqual(urls.map((url) => new URL(url).searchParams.get("organization")), ["a", "b"]);
   });
 
-  it("refuses a bearer token and a key that could leave the server", async () => {
+  it("OP-07 refuses a bearer token and a key that could leave the server", async () => {
     const sigilen = await fakeSigilen();
     const bearer: typeof fetch = async (input, init) => {
       const response = await sigilen.fetchImpl(input, init);

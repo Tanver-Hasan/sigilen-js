@@ -462,7 +462,7 @@ export function createClient(options: AuthClientOptions, server: ServerSide | un
     if (idTokenHint !== undefined) params.set("id_token_hint", idTokenHint);
     if (claims !== undefined) params.set("claims", claims);
     if (await useDpop(metadata)) params.set("dpop_jkt", await publicKeyThumbprint(await dpopKey()));
-    const usePar = metadata.pushedAuthorizationRequestEndpoint !== undefined && (metadata.requirePushedAuthorizationRequests || options.par === true);
+    const usePar = metadata.pushedAuthorizationRequestEndpoint !== undefined && (metadata.requirePushedAuthorizationRequests || options.par === true || server !== undefined);
     if (metadata.requirePushedAuthorizationRequests && metadata.pushedAuthorizationRequestEndpoint === undefined) {
       throw new AuthError("par_required", "This issuer requires a pushed authorization request, and discovery did not publish the endpoint.");
     }
