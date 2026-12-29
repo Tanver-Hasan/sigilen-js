@@ -30,6 +30,48 @@ export {
 export { isAuthorizationCallback } from "./callback.js";
 export { createAuthClient, safeReturnTo, type AuthClient, type AuthClientOptions } from "./client.js";
 export { AuthError, isAuthError, type AccountFieldError } from "./errors.js";
+export {
+  createOrganizationApi,
+  ORGANIZATION_PROXY_HEADER,
+  OrganizationApiError,
+  organizationApiAudience,
+  type OrganizationApi,
+  type OrganizationApiOptions,
+  type OrganizationApproval,
+  type OrganizationApprovalPage,
+  type OrganizationAssignableRole,
+  type OrganizationAuditEvent,
+  type OrganizationAuditExport,
+  type OrganizationAuditFilter,
+  type OrganizationAuditPage,
+  type OrganizationChange,
+  type OrganizationConnection,
+  type OrganizationConnectionChange,
+  type OrganizationContact,
+  type OrganizationDirectory,
+  type OrganizationDomain,
+  type OrganizationDomainCheck,
+  type OrganizationHandoffRequest,
+  type OrganizationInvitation,
+  type OrganizationInvitationCreated,
+  type OrganizationLogStream,
+  type OrganizationLogStreamKind,
+  type OrganizationMember,
+  type OrganizationMemberFilter,
+  type OrganizationMemberPage,
+  type OrganizationMemberSupport,
+  type OrganizationOverview,
+  type OrganizationPortalSection,
+  type OrganizationProvisioning,
+  type OrganizationProvisioningToken,
+  type OrganizationRole,
+  type OrganizationRoleRef,
+  type OrganizationSecurityPolicy,
+  type OrganizationSecurityUpdate,
+  type OrganizationSupportAction,
+  type OrganizationSupportOffer,
+} from "./organization.js";
+export { ORGANIZATION_SECTIONS, type OrganizationAccess, type OrganizationScope, type OrganizationSection } from "./organization-routes.js";
 export { createCodeChallenge, createCodeVerifier } from "./pkce.js";
 export {
   memoryTokenCache,
