@@ -9,7 +9,7 @@ export const overview = {
   name: "acme",
   display_name: "Acme",
   contacts: [contact],
-  sections: { profile: "manage", members: "manage", audit: "view", rockets: "view" },
+  access: { profile: "manage", members: "manage", audit: "view", rockets: "view" },
   full_admin: false,
 };
 export const member = {
@@ -85,12 +85,6 @@ export const provisioning = {
 export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: OrganizationApi) => Promise<unknown>, sent: string, answer: unknown]>> = {
   overview: [(api) => api.getOverview(), "GET ", overview],
   updateProfile: [(api) => api.updateProfile({ displayName: "Acme" }), "PATCH /profile", {}],
-  addContact: [(api) => api.addContact({ kind: "technical", email: "it@acme.example" }), "POST /profile/contacts", {}],
-  removeContact: [
-    (api) => api.removeContact({ kind: "technical", email: "it@acme.example" }),
-    "DELETE /profile/contacts?kind=technical&email=it%40acme.example",
-    {},
-  ],
   listMembers: [
     (api) => api.listMembers({ search: "a b", status: "active", limit: 10 }),
     "GET /members?search=a+b&status=active&limit=10",
@@ -101,14 +95,9 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
   removeMember: [(api) => api.removeMember("u1"), "DELETE /members/u1", {}],
   grantRole: [(api) => api.grantRole("u1", "r1"), "PUT /members/u1/roles/r1", {}],
   removeRole: [(api) => api.removeRole("u1", "r1"), "DELETE /members/u1/roles/r1", {}],
-  getMemberSupport: [
-    (api) => api.getMemberSupport("u1"),
-    "GET /members/u1/support",
-    { actions: { password_reset: { allowed: true, scope: "everything" }, end_sessions: { allowed: false, code: "own_account", reason: "support_own_account" } } },
-  ],
   sendPasswordReset: [(api) => api.sendPasswordReset("u1"), "POST /members/u1/password-reset", { sent: true }],
   endSessions: [(api) => api.endSessions("u1"), "POST /members/u1/sessions/end", { scope: "organization_only" }],
-  listAssignableRoles: [(api) => api.listAssignableRoles(), "GET /assignable-roles", { roles: [{ id: "r1", name: "Editor", assignable: true }] }],
+  listAssignableRoles: [(api) => api.listAssignableRoles(), "GET /assignable-roles", { roles: [{ id: "r1", name: "Editor", slug: "org-editor", source: "organization" }] }],
   listInvitations: [(api) => api.listInvitations(), "GET /invitations", { invitations: [invitation], next_cursor: null }],
   invite: [
     (api) => api.invite({ email: "bo@acme.example", roleIds: ["r1"] }),
@@ -132,8 +121,8 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
   ],
   getProvisioning: [(api) => api.getProvisioning(), "GET /provisioning", provisioning],
   revokeProvisioningToken: [
-    (api) => api.revokeProvisioningToken("dir_1", "tok_1"),
-    "DELETE /provisioning/tokens/tok_1?directory_id=dir_1",
+    (api) => api.revokeProvisioningToken("tok_1"),
+    "DELETE /provisioning/tokens/tok_1",
     {},
   ],
   getSecurityPolicy: [(api) => api.getSecurityPolicy(), "GET /security-policy", securityPolicy],

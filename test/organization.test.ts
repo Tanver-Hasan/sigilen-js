@@ -64,16 +64,24 @@ describe("organization api through the proxy", () => {
   it("sends the fields the server names", async () => {
     const { api, seen } = through(() => jsonResponse({}));
     await api.updateSecurityPolicy({ allowedMethods: ["passkey"], ssoEnforced: true, excludedUserIds: [], withoutExclusions: true });
-    await api.addContact({ kind: "security", email: "sec@acme.example", name: "Sec" });
+    await api.updateProfile({ displayName: "Acme" });
     assert.deepEqual(seen[0]?.body, { allowed_methods: ["passkey"], sso_enforced: true, excluded_user_ids: [], without_exclusions: true });
-    assert.deepEqual(seen[1]?.body, { kind: "security", email: "sec@acme.example", name: "Sec" });
+    assert.deepEqual(seen[1]?.body, { display_name: "Acme" });
   });
 
   it("leaves out a section it does not know and refuses an access level it does not know", async () => {
     const known = await through(() => jsonResponse(wire.overview)).api.getOverview();
     assert.deepEqual(known.sections, { profile: "manage", members: "manage", audit: "view" });
-    const odd = through(() => jsonResponse({ ...wire.overview, sections: { profile: "own" } }));
+    const odd = through(() => jsonResponse({ ...wire.overview, access: { profile: "own" } }));
     await assert.rejects(odd.api.getOverview(), (error: unknown) => error instanceof AuthError && error.code === "invalid_request");
+  });
+
+  it("reads what was made, which is told with 201", async () => {
+    const made = through(() => jsonResponse(wire.role, 201));
+    assert.equal((await made.api.createRole({ slug: "org-editor", name: "Editor" })).status, "done");
+    const url = `${ISSUER}/org-portal/go?handoff=orgph_x`;
+    const handedOff = through(() => jsonResponse({ url, expires_in: 120 }, 201));
+    assert.deepEqual(await handedOff.api.createHandoff({ section: "sso", returnUrl: "https://app.example/" }), { url, expiresIn: 120 });
   });
 
   it("never reports a held change as done", async () => {

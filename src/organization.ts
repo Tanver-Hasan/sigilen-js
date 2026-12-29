@@ -82,6 +82,7 @@ export interface OrganizationOverview {
   readonly contacts: readonly OrganizationContact[];
   /** What the signed-in person may open. A section that is not here is refused by the server. */
   readonly sections: Readonly<Partial<Record<OrganizationSection, OrganizationAccess>>>;
+  /** May decide approvals and change other administrators. False when the sign-in left out a scope of a section they manage. */
   readonly fullAdmin: boolean;
 }
 
@@ -94,8 +95,9 @@ export interface OrganizationMember {
   readonly userId: string;
   readonly username: string | null;
   readonly email: string | null;
-  readonly status: "active" | "inactive";
-  readonly source: string | null;
+  /** `pending`: the account has not been used yet. */
+  readonly status: "pending" | "active" | "inactive";
+  readonly source: string;
   readonly joinedAt: number;
   readonly roles: readonly OrganizationRoleRef[];
 }
@@ -110,21 +112,6 @@ export interface OrganizationMemberFilter {
   readonly status?: "active" | "inactive";
   readonly cursor?: string;
   readonly limit?: number;
-}
-
-export interface OrganizationAssignableRole extends OrganizationRoleRef {
-  readonly assignable: boolean;
-}
-
-export type OrganizationSupportAction = "password_reset" | "end_sessions" | "reset_second_factor";
-
-/** What can be done for one member. An action that the tenant has not turned on is absent. */
-export type OrganizationMemberSupport = Readonly<Partial<Record<OrganizationSupportAction, OrganizationSupportOffer>>>;
-
-export interface OrganizationSupportOffer {
-  readonly allowed: boolean;
-  /** Why not, when it is not allowed. */
-  readonly reason: string | null;
 }
 
 export interface OrganizationInvitation {
@@ -289,17 +276,16 @@ export interface OrganizationHandoffRequest {
 export interface OrganizationApi {
   getOverview(): Promise<OrganizationOverview>;
   updateProfile(profile: { readonly displayName: string }): Promise<OrganizationChange>;
-  addContact(contact: { readonly kind: OrganizationContact["kind"]; readonly email: string; readonly name?: string }): Promise<OrganizationChange>;
-  removeContact(contact: Pick<OrganizationContact, "kind" | "email">): Promise<OrganizationChange>;
 
   listMembers(filter?: OrganizationMemberFilter): Promise<OrganizationMemberPage>;
   getMember(userId: string): Promise<OrganizationMember>;
-  setMemberStatus(userId: string, status: OrganizationMember["status"]): Promise<OrganizationChange>;
+  setMemberStatus(userId: string, status: "active" | "inactive"): Promise<OrganizationChange>;
   removeMember(userId: string): Promise<OrganizationChange>;
   grantRole(userId: string, roleId: string): Promise<OrganizationChange>;
   removeRole(userId: string, roleId: string): Promise<OrganizationChange>;
-  listAssignableRoles(): Promise<readonly OrganizationAssignableRole[]>;
-  getMemberSupport(userId: string): Promise<OrganizationMemberSupport>;
+  /** The roles this person may give to a member. */
+  listAssignableRoles(): Promise<readonly OrganizationRoleRef[]>;
+  /** The tenant decides whether administrators may do this. A refusal says so. */
   sendPasswordReset(userId: string): Promise<OrganizationChange>;
   /** `organization_only`: the account is shared, and its other sessions stay. */
   endSessions(userId: string): Promise<OrganizationChange<{ readonly scope: "everything" | "organization_only" }>>;
@@ -324,7 +310,7 @@ export interface OrganizationApi {
   getConnectionChange(connection: Pick<OrganizationConnection, "id">): Promise<OrganizationConnectionChange | null>;
 
   getProvisioning(): Promise<OrganizationProvisioning>;
-  revokeProvisioningToken(directoryId: string, tokenId: string): Promise<OrganizationChange>;
+  revokeProvisioningToken(tokenId: string): Promise<OrganizationChange>;
 
   getSecurityPolicy(): Promise<OrganizationSecurityPolicy>;
   updateSecurityPolicy(update: OrganizationSecurityUpdate): Promise<OrganizationChange>;
@@ -387,7 +373,7 @@ export function createOrganizationApi(options: OrganizationApiOptions): Organiza
 
   async function read<T>(name: OrganizationCall, decode: Decoder<T>, input?: CallInput): Promise<T> {
     const response = await call(name, input);
-    if (response.status !== 200) throw new AuthError("invalid_request", "The organization answer had an unexpected status.");
+    if (response.status !== 200 && response.status !== 201) throw new AuthError("invalid_request", "The organization answer had an unexpected status.");
     return decode(await jsonOf(response), "answer");
   }
 
@@ -406,8 +392,6 @@ export function createOrganizationApi(options: OrganizationApiOptions): Organiza
   return {
     getOverview: () => read("overview", overview),
     updateProfile: ({ displayName }) => act("updateProfile", { body: { display_name: displayName } }),
-    addContact: ({ kind, email, name }) => act("addContact", { body: { kind, email, ...(name ? { name } : {}) } }),
-    removeContact: ({ kind, email }) => act("removeContact", { query: { kind, email } }),
 
     listMembers: ({ search, status, cursor, limit } = {}) => read("listMembers", memberPage, { query: { search, status, cursor, limit } }),
     getMember: (userId) => read("getMember", member, { path: { userId } }),
@@ -416,7 +400,6 @@ export function createOrganizationApi(options: OrganizationApiOptions): Organiza
     grantRole: (userId, roleId) => act("grantRole", { path: { userId, roleId } }),
     removeRole: (userId, roleId) => act("removeRole", { path: { userId, roleId } }),
     listAssignableRoles: async () => (await read("listAssignableRoles", assignableRoles)).roles,
-    getMemberSupport: async (userId) => (await read("getMemberSupport", memberSupport, { path: { userId } })).actions,
     sendPasswordReset: (userId) => act("sendPasswordReset", { path: { userId } }),
     endSessions: (userId) => make("endSessions", sessionsEnded, { path: { userId } }),
 
@@ -455,7 +438,7 @@ export function createOrganizationApi(options: OrganizationApiOptions): Organiza
     },
 
     getProvisioning: () => read("getProvisioning", provisioning),
-    revokeProvisioningToken: (directoryId, tokenId) => act("revokeProvisioningToken", { path: { tokenId }, query: { directory_id: directoryId } }),
+    revokeProvisioningToken: (tokenId) => act("revokeProvisioningToken", { path: { tokenId } }),
 
     getSecurityPolicy: () => read("getSecurityPolicy", securityPolicy),
     updateSecurityPolicy: ({ allowedMethods, mfaRequired, ssoEnforced, excludedUserIds, withoutExclusions }) =>
@@ -602,7 +585,7 @@ const overview = shape<OrganizationOverview>({
   name: field("name", text),
   displayName: field("display_name", text),
   contacts: field("contacts", listOf(contact)),
-  sections: field("sections", sectionAccess),
+  sections: field("access", sectionAccess),
   fullAdmin: field("full_admin", flag),
 });
 
@@ -612,8 +595,8 @@ const member = shape<OrganizationMember>({
   userId: field("user_id", text),
   username: field("username", nullable(text)),
   email: field("email", nullable(text)),
-  status: field("status", oneOf("active", "inactive")),
-  source: field("source", nullable(text)),
+  status: field("status", oneOf("pending", "active", "inactive")),
+  source: field("source", text),
   joinedAt: field("joined_at", number),
   roles: field("roles", listOf(roleRef)),
 });
@@ -621,24 +604,7 @@ const member = shape<OrganizationMember>({
 const cursor = field("next_cursor", nullable(text));
 const memberPage = shape<OrganizationMemberPage>({ members: field("members", listOf(member)), nextCursor: cursor });
 
-const assignableRoles = shape<{ roles: readonly OrganizationAssignableRole[] }>({
-  roles: field(
-    "roles",
-    listOf(shape<OrganizationAssignableRole>({ id: field("id", text), name: field("name", text), assignable: field("assignable", flag) })),
-  ),
-});
-
-const offer = nullable(shape<OrganizationSupportOffer>({ allowed: field("allowed", flag), reason: field("reason", nullable(text)) }));
-const memberSupport: Decoder<{ readonly actions: OrganizationMemberSupport }> = (value, at) => {
-  const actions = isRecord(value) ? value["actions"] : undefined;
-  if (!isRecord(actions)) throw new AuthError("invalid_request", `The answer was not usable at ${at}.actions.`);
-  const offers: Partial<Record<OrganizationSupportAction, OrganizationSupportOffer>> = {};
-  for (const action of ["password_reset", "end_sessions", "reset_second_factor"] as const) {
-    const found = offer(actions[action], `${at}.actions.${action}`);
-    if (found !== null) offers[action] = found;
-  }
-  return { actions: offers };
-};
+const assignableRoles = shape<{ roles: readonly OrganizationRoleRef[] }>({ roles: field("roles", listOf(roleRef)) });
 
 const sessionsEnded = shape<{ scope: "everything" | "organization_only" }>({ scope: field("scope", oneOf("everything", "organization_only")) });
 

@@ -33,8 +33,6 @@ const DAYS = ["from", "to", "event_type"] as const;
 export const ORGANIZATION_ROUTES = {
   overview: { method: "GET", path: "", scope: "org:profile:read" },
   updateProfile: { method: "PATCH", path: "/profile", scope: "org:profile:manage" },
-  addContact: { method: "POST", path: "/profile/contacts", scope: "org:profile:manage" },
-  removeContact: { method: "DELETE", path: "/profile/contacts", scope: "org:profile:manage", query: ["kind", "email"] },
 
   listMembers: { method: "GET", path: "/members", scope: "org:members:read", query: ["search", "status", "cursor", "limit"] },
   getMember: { method: "GET", path: "/members/{userId}", scope: "org:members:read" },
@@ -42,7 +40,6 @@ export const ORGANIZATION_ROUTES = {
   removeMember: { method: "DELETE", path: "/members/{userId}", scope: "org:members:manage" },
   grantRole: { method: "PUT", path: "/members/{userId}/roles/{roleId}", scope: "org:members:manage" },
   removeRole: { method: "DELETE", path: "/members/{userId}/roles/{roleId}", scope: "org:members:manage" },
-  getMemberSupport: { method: "GET", path: "/members/{userId}/support", scope: "org:members:support" },
   sendPasswordReset: { method: "POST", path: "/members/{userId}/password-reset", scope: "org:members:support" },
   endSessions: { method: "POST", path: "/members/{userId}/sessions/end", scope: "org:members:support" },
   listAssignableRoles: { method: "GET", path: "/assignable-roles", scope: "org:members:read" },
@@ -65,7 +62,7 @@ export const ORGANIZATION_ROUTES = {
   getConnectionChange: { method: "GET", path: "/sso/connections/{connectionId}/change", scope: "org:sso:read" },
 
   getProvisioning: { method: "GET", path: "/provisioning", scope: "org:scim:read" },
-  revokeProvisioningToken: { method: "DELETE", path: "/provisioning/tokens/{tokenId}", scope: "org:scim:manage", query: ["directory_id"] },
+  revokeProvisioningToken: { method: "DELETE", path: "/provisioning/tokens/{tokenId}", scope: "org:scim:manage" },
 
   getSecurityPolicy: { method: "GET", path: "/security-policy", scope: "org:security:read" },
   updateSecurityPolicy: { method: "PUT", path: "/security-policy", scope: "org:security:manage" },
