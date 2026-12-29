@@ -211,6 +211,18 @@ export function safeReturnTo(appState: string | undefined, fallback = "/"): stri
 }
 
 export function createAuthClient(options: AuthClientOptions): AuthClient {
+  return createClient(options, undefined);
+}
+
+/** What a client on the application's server does differently. Not exported from the browser entry. */
+export interface ServerSide {
+  /** The server's key. Every person's tokens are bound to it, so signing one of them out does not delete it. */
+  readonly dpopKey: CryptoKeyPair;
+  /** Adds client authentication. Called for every request, also for the one repeated with a DPoP nonce. */
+  authenticate(headers: Headers, body: URLSearchParams): Promise<void>;
+}
+
+export function createClient(options: AuthClientOptions, server: ServerSide | undefined): AuthClient {
   rejectClientSecret(options);
   const issuer = normalizeIssuer(options.issuer);
   assertApplicationUrl(options.redirectUri, "redirectUri");
@@ -250,7 +262,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   let popupCleanup: (() => void) | undefined;
   let popupReject: ((error: AuthError) => void) | undefined;
   let wake: ((event: Event) => void) | undefined;
-  const logoutChannel = openLogoutChannel();
+  // One server process holds many people's clients: a message to "other tabs" would sign all of them out.
+  const logoutChannel = server === undefined ? openLogoutChannel() : undefined;
 
   const ready = restore();
   if (options.refreshOnWake !== false) attachWakeRefresh();
@@ -308,7 +321,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       sessionEnded: () => {
         forgetSession(null);
         logoutChannel?.postMessage({ type: "logout" });
-        if (options.dpop !== false) {
+        if (options.dpop !== false && server === undefined) {
           dpopKeyPromise = null;
           dpopChoice = undefined;
           void deleteDpopKey(options.clientId).catch(() => undefined);
@@ -716,7 +729,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
     }
     await vault?.clear();
-    if (options.dpop !== false) {
+    if (options.dpop !== false && server === undefined) {
       dpopKeyPromise = null;
       dpopChoice = undefined;
       await deleteDpopKey(options.clientId).catch(() => undefined);
@@ -1225,6 +1238,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       }
       return posted;
     }
+    await server?.authenticate(headers, body);
     let response = await request(url, { method: "POST", headers, body });
     rememberNonce(url, response);
     if (dpop && (await nonceChallenge(response))) {
@@ -1232,6 +1246,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (nonce !== null && nonce.length > 0) {
         nonces.set(new URL(url).origin, nonce);
         headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce, now: now() }));
+        await server?.authenticate(headers, body);
         response = await request(url, { method: "POST", headers, body });
         rememberNonce(url, response);
       }
@@ -1272,6 +1287,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   function dpopKey(): Promise<CryptoKeyPair> {
+    if (server !== undefined) return Promise.resolve(server.dpopKey);
     dpopKeyPromise ??= loadOrCreateDpopKey(options.clientId).catch((error: unknown) => {
       dpopKeyPromise = null;
       throw error;
