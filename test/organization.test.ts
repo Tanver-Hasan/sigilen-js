@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { AuthError } from "../src/errors.js";
 import {
   createOrganizationApi,
+  ORGANIZATION_ID_HEADER,
   ORGANIZATION_PROXY_HEADER,
   OrganizationApiError,
   organizationApiAudience,
@@ -23,7 +24,7 @@ interface Seen {
 
 function through(answer: (seen: Seen) => Response | Promise<Response>) {
   const seen: Seen[] = [];
-  const api = createOrganizationApi({
+  const client = createOrganizationApi({
     apiBase: "/api/organization",
     fetch: async (input, init = {}) => {
       const call = {
@@ -37,7 +38,7 @@ function through(answer: (seen: Seen) => Response | Promise<Response>) {
       return answer(call);
     },
   });
-  return { api, seen };
+  return { client, api: client.forOrganization("org_1"), seen };
 }
 
 const refusedWith = (code: string, more: Partial<OrganizationApiError> = {}) => (error: unknown) => {
@@ -54,6 +55,7 @@ describe("organization api through the proxy", () => {
       const result = await run(api);
       assert.equal(`${seen[0]?.method} ${seen[0]?.url.replace("/api/organization", "")}`, sent);
       assert.equal(seen[0]?.headers.get(ORGANIZATION_PROXY_HEADER), "1");
+      assert.equal(seen[0]?.headers.get(ORGANIZATION_ID_HEADER), "org_1");
       assert.equal(seen[0]?.headers.has("authorization"), false);
       assert.equal(seen[0]?.init.redirect, "error");
       assert.equal(JSON.stringify(result ?? null).includes("one-time"), false);
@@ -117,10 +119,53 @@ describe("organization api through the proxy", () => {
 
   it("refuses ids that would change the address, before the network", async () => {
     const { api, seen } = through(() => jsonResponse({}));
-    for (const id of ["", ".", "..", "a/b", "a\\b", "%2e%2e", "a?b", "a#b", "a\nb"]) {
+    for (const id of ["", ".", "..", " a", "a\nb"]) {
       await assert.rejects(async () => api.removeMember(id), (error: unknown) => error instanceof AuthError && error.code === "invalid_request", id);
     }
     assert.equal(seen.length, 0);
+  });
+
+  it("sends the person to the hosted portal for an id that no address can carry", async () => {
+    const { api, seen } = through(() => jsonResponse({}));
+    for (const id of ["a/b", "a\\b", "%2e%2e", "a?b", "a#b"]) {
+      await assert.rejects(api.removeMember(id), refusedWith("hosted_handoff_required", { handoffSection: "members" }), id);
+    }
+    assert.equal(seen.length, 0);
+  });
+
+  it("OP-08 asks which organization it is, and names it in every other call", async () => {
+    const { client, seen } = through(() => jsonResponse(wire.overview));
+    const { id } = await client.getOverview();
+    assert.equal(seen[0]?.headers.has(ORGANIZATION_ID_HEADER), false);
+    await client.forOrganization(id).getOverview();
+    assert.equal(seen[1]?.headers.get(ORGANIZATION_ID_HEADER), "org_1");
+    for (const odd of ["", "a b", "a\nb", "a".repeat(257), "\u00e9"]) assert.throws(() => client.forOrganization(odd), AuthError);
+  });
+
+  it("tells a search that stopped early from one that found nobody", async () => {
+    const { api } = through(() => jsonResponse({ members: [], next_cursor: "c2", unfinished: true, unread: 2 }));
+    assert.deepEqual(await api.listMembers({ search: "x" }), { members: [], nextCursor: "c2", unfinished: true, unread: 2 });
+  });
+
+  it("keeps who and what kind of event it was", async () => {
+    const { api } = through(() => jsonResponse({ events: [wire.auditEvent], next_cursor: null }));
+    const [event] = (await api.listAuditEvents()).events;
+    assert.deepEqual([event?.actorType, event?.category, event?.webhookEvent], ["user", "organization", "organization.updated"]);
+  });
+
+  it("reads both kinds of connection", async () => {
+    const saml = await through(() => jsonResponse(wire.samlConnection)).api.getConnection("con_2");
+    assert.ok(saml.kind === "saml");
+    assert.deepEqual(saml.certificates, [{ fingerprint: "ab:cd", validUntil: 1_800_000_000 }]);
+    const oidc = await through(() => jsonResponse(wire.connection)).api.getConnection("con_1");
+    assert.ok(oidc.kind === "oidc");
+    assert.equal(oidc.clientId, "abc");
+  });
+
+  it("takes the server's word on who decides approvals", async () => {
+    assert.equal((await through(() => jsonResponse(wire.overview)).client.getOverview()).mayDecideApprovals, false);
+    const { client } = through(() => jsonResponse({ ...wire.overview, may_decide_approvals: true }));
+    assert.equal((await client.getOverview()).mayDecideApprovals, true);
   });
 
   it("refuses an apiBase on another origin", () => {
@@ -148,19 +193,21 @@ describe("organization api through the proxy", () => {
 });
 
 describe("organization api with the page's own token", () => {
-  function withGrant(answers: readonly Response[]) {
+  function withGrant(answers: readonly Response[], { held = "org:profile:read", organization = "org_1" } = {}) {
     const asked: (GrantRequest | undefined)[] = [];
     const urls: string[] = [];
     const left = [...answers];
-    const api = createOrganizationApi({
+    const client = createOrganizationApi({
       issuer: ISSUER,
       auth: {
         getGrant: async (request) => {
           asked.push(request);
+          if (request?.scope !== undefined && !held.split(" ").includes(request.scope)) throw new AuthError("insufficient_scope", "x");
           return {
             audience: request?.resource ?? "",
-            scope: request?.scope ?? "",
+            scope: held,
             expiresAt: 0,
+            organization: { id: organization, name: "acme" },
             accessToken: async () => "token",
             fetch: async (input) => {
               urls.push(String(input));
@@ -170,12 +217,12 @@ describe("organization api with the page's own token", () => {
         },
       },
     });
-    return { api, asked, urls };
+    return { client, api: client.forOrganization("org_1"), asked, urls };
   }
 
   it("C-40 asks for the organization audience and the scope of the call", async () => {
-    const { api, asked, urls } = withGrant([jsonResponse(wire.overview)]);
-    await api.getOverview();
+    const { client, asked, urls } = withGrant([jsonResponse(wire.overview)]);
+    await client.getOverview();
     assert.deepEqual(asked, [{ resource: `${ISSUER}/org/`, scope: "org:profile:read" }]);
     assert.deepEqual(urls, [`${ISSUER}/org/v1`]);
     assert.equal(organizationApiAudience(`${ISSUER}/`), `${ISSUER}/org/`);
@@ -186,6 +233,33 @@ describe("organization api with the page's own token", () => {
     await assert.rejects(api.getOverview(), refusedWith("invalid_token", { status: 401 }));
     assert.equal(asked.length, 2);
     assert.equal(asked[1]?.forceRefresh, true);
+  });
+
+  it("OP-08 refuses a call when the token is for another organization, before the network", async () => {
+    const { api, asked, urls } = withGrant([jsonResponse({})], { held: "org:members:manage", organization: "org_2" });
+    await assert.rejects(api.removeMember("u1"), (error: unknown) => error instanceof AuthError && error.code === "organization_changed");
+    assert.equal(asked[0]?.organization, "org_1");
+    assert.deepEqual(urls, []);
+  });
+
+  it("tells what the sign-in allows when the profile is hidden", async () => {
+    const { client, urls } = withGrant([], { held: "openid org:members:manage org:audit:read org:approvals:decide" });
+    assert.deepEqual(await client.getOverview(), {
+      id: "org_1",
+      name: "acme",
+      displayName: "acme",
+      contacts: [],
+      sections: { members: "manage", audit: "view" },
+      fullAdmin: false,
+      mayDecideApprovals: true,
+    });
+    assert.deepEqual(urls, []);
+  });
+
+  it("knows from the token who decides approvals, also without full access", async () => {
+    const { client } = withGrant([jsonResponse(wire.overview)], { held: "org:profile:read org:approvals:decide" });
+    const { fullAdmin, mayDecideApprovals } = await client.getOverview();
+    assert.deepEqual([fullAdmin, mayDecideApprovals], [false, true]);
   });
 
   it("refuses a hand-off address of another issuer", async () => {

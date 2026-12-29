@@ -3,14 +3,21 @@ import { isRecord } from "./decode.js";
 import { normalizeIssuer } from "./discovery.js";
 import { AuthError } from "./errors.js";
 import { encodedPath, HOSTED_ROUTES, matchesRoute, ORGANIZATION_ROUTES, pathSegments, type OrganizationRoute } from "./organization-routes.js";
-import { isPortalAddress, ORGANIZATION_PROXY_HEADER, sendWithGrant } from "./organization.js";
-import type { Grant, GrantRequest } from "./types.js";
+import {
+  isOrganizationId,
+  isPortalAddress,
+  ORGANIZATION_ID_HEADER,
+  ORGANIZATION_PROXY_HEADER,
+  sendForOverview,
+  sendWithGrant,
+  type OrganizationTokens,
+} from "./organization.js";
 
-/** Whatever holds one person's tokens on the server. `createServerAuthClient` returns one. */
-export interface OrganizationApiSession {
-  /** A handle for the Organization API that adds the token and a DPoP proof and refreshes them. */
-  getGrant(request?: GrantRequest): Promise<Grant>;
-}
+/**
+ * Whatever holds one person's tokens on the server. `createServerAuthClient` returns one. `getGrant` gives a handle for the
+ * Organization API that adds the token and a DPoP proof, refreshes them, and names the token's `organization`.
+ */
+export type OrganizationApiSession = OrganizationTokens;
 
 export interface OrganizationApiProxyLogEntry {
   readonly event: "refused" | "unavailable";
@@ -40,7 +47,7 @@ const FORWARDED_STATUSES: ReadonlySet<number> = new Set([200, 201, 202, 204, 400
 /** A refusal of the proxy itself. */
 class ProxyRefusal extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 405 | 413 | 415 | 502 | 503 | 504,
+    readonly status: 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 502 | 503 | 504,
     readonly code: string,
     readonly description: string,
     readonly extra: Readonly<Record<string, unknown>> = {},
@@ -67,6 +74,7 @@ export function createOrganizationApiProxy(options: OrganizationApiProxyOptions)
   async function forward(request: Request, signal: AbortSignal): Promise<Response> {
     const { route, address } = targetOf(request, basePath);
     assertFromPage(request.headers);
+    const organization = organizationOf(request.headers, route);
     const body = await requestBody(request, route, maxRequestBytes, signal);
     const session = await options.session(request);
     if (session === null) throw new ProxyRefusal(401, "login_required", "Sign in to continue.");
@@ -77,12 +85,14 @@ export function createOrganizationApiProxy(options: OrganizationApiProxyOptions)
       if (value !== null) headers.set(name, value);
     }
     if (body !== null) headers.set("content-type", "application/json");
-    const upstream = await sendWithGrant(
-      session,
-      { issuer, address, ...(route.scope !== undefined ? { scope: route.scope } : {}) },
-      { method: route.method, headers, signal, ...(body !== null ? { body } : {}) },
-    );
-    return answerFor(upstream, route, { issuer, maxResponseBytes, signal });
+    const call = { issuer, address, organization, ...(route.scope !== undefined ? { scope: route.scope } : {}) };
+    const init = { method: route.method, headers, signal, ...(body !== null ? { body } : {}) };
+    if (route === ORGANIZATION_ROUTES.overview) {
+      const { response, addition } = await sendForOverview(session, call, init);
+      return answerFor(response, route, { issuer, maxResponseBytes, signal, addition });
+    }
+    const { response } = await sendWithGrant(session, call, init);
+    return answerFor(response, route, { issuer, maxResponseBytes, signal, addition: {} });
   }
 
   return async (request) => {
@@ -144,6 +154,17 @@ function assertFromPage(headers: Headers): void {
   }
 }
 
+/**
+ * One browser has one session, and another tab may have changed its organization. Every call therefore names the one that its
+ * page shows. Only the overview may leave it out: that is how a page finds out.
+ */
+function organizationOf(headers: Headers, route: OrganizationRoute): string | undefined {
+  const named = headers.get(ORGANIZATION_ID_HEADER);
+  if (named === null && route === ORGANIZATION_ROUTES.overview) return undefined;
+  if (named === null || !isOrganizationId(named)) throw new ProxyRefusal(400, "invalid_request", "The request does not name its organization.");
+  return named;
+}
+
 async function requestBody(request: Request, route: OrganizationRoute, max: number, signal: AbortSignal): Promise<string | null> {
   if (request.body === null) return null;
   const bytes = await readLimited(request, max, signal);
@@ -156,10 +177,18 @@ async function requestBody(request: Request, route: OrganizationRoute, max: numb
   return JSON.stringify(parsed);
 }
 
+interface AnswerOptions {
+  readonly issuer: string;
+  readonly maxResponseBytes: number;
+  readonly signal: AbortSignal;
+  /** What the token tells, for an answer that does not say it itself. */
+  readonly addition: Readonly<Record<string, unknown>>;
+}
+
 async function answerFor(
   upstream: Response,
   route: OrganizationRoute,
-  { issuer, maxResponseBytes, signal }: { readonly issuer: string; readonly maxResponseBytes: number; readonly signal: AbortSignal },
+  { issuer, maxResponseBytes, signal, addition }: AnswerOptions,
 ): Promise<Response> {
   const { status } = upstream;
   if (!FORWARDED_STATUSES.has(status)) {
@@ -190,7 +219,7 @@ async function answerFor(
   }
   const challenge = upstream.headers.get("www-authenticate");
   if (status === 401 && challenge !== null) headers.set("www-authenticate", challenge);
-  const shown = Object.fromEntries(Object.entries(body).filter(([name]) => route.secrets?.includes(name) !== true));
+  const shown = Object.fromEntries(Object.entries(upstream.ok ? { ...addition, ...body } : body).filter(([name]) => route.secrets?.includes(name) !== true));
   return new Response(JSON.stringify(shown), { status, headers });
 }
 
@@ -262,6 +291,9 @@ function refusalOf(error: unknown, signal: AbortSignal): ProxyRefusal {
   if (signal.aborted) return new ProxyRefusal(504, "network_error", "The organization service did not answer in time.");
   const code = error instanceof AuthError ? error.code : "";
   if (SESSION_ENDED.has(code)) return new ProxyRefusal(401, "login_required", "Sign in to continue.");
+  if (code === "organization_changed") {
+    return new ProxyRefusal(409, "organization_changed", "You are signed in to another organization now. Nothing was done.");
+  }
   if (code === "insufficient_scope" || code === "invalid_scope") {
     return new ProxyRefusal(403, "insufficient_scope", "This application was not given access to that.");
   }

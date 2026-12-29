@@ -4,7 +4,13 @@
 
 - `createOrganizationApi`: a typed client for the Organization API (`{issuer}/org/v1`), for a page behind a proxy (`apiBase`) or with a token of its own (`issuer` and `auth`). `OrganizationApiError` carries the refusal's reason, the request id and a step-up challenge.
 - New entry `@sigilen/auth/server` for Node.js and Workers: `createOrganizationApiProxy`, which keeps the tokens and the DPoP key on the server, and `createServerAuthClient`, the sign-in of a confidential client with sender-constrained tokens. The browser entry still refuses `clientSecret`.
-- CONTRACT.md §14.6: the rules and scenarios of an Organization API proxy. §14.3 allows DPoP tokens in a server login SDK.
+- `forOrganization(id)`: every call names the organization that the page shows. When the session is for another one by now, it fails with `organization_changed` before anything is sent.
+- The Organization API client reads agent grants and stops one, and reads one single sign-on connection, provisioning groups and branding. `getOverview()` works when the tenant hides the profile, and tells whether the person may decide approvals.
+- `getGrant` takes `organization` and `replaces`, and a handle names the `organization` of its token.
+- Fixed: a sign-out takes the refresh lock. A refresh token that arrives after it is revoked and never stored. Before, a refresh that was on its way could leave a usable refresh token behind, or bring back a session that another client of the same token cache had ended.
+- Fixed: a sign-in keeps nothing of the sign-in before it. Before, a token response without a refresh token kept the old one.
+- Fixed: a refresh that ends after `destroy()` is stored, because the token before it is spent.
+- A fresh access token is read without the refresh lock, also at startup.
 
 ## 0.1.0-alpha.1
 

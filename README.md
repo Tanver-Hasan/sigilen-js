@@ -115,6 +115,8 @@ const client = createServerAuthClient({
   dpopKey, // one ES256 key pair of the server, not extractable
   tokenCache, // this person's tokens, in your session store
   transactionStorage, // this person's sign-in in progress
+  sessionKey, // which session this is: the same value on every server
+  refreshLock, // needed when more than one process serves a session, see below
   scope: "openid offline_access org:profile:read org:members:read org:members:manage",
 });
 const url = await client.loginUrl({ organization: "acme" });
@@ -124,11 +126,26 @@ const url = await client.loginUrl({ organization: "acme" });
 // On the page.
 import { createOrganizationApi } from "@sigilen/auth";
 
-const organization = createOrganizationApi({ apiBase: "/api/organization" });
+const client = createOrganizationApi({ apiBase: "/api/organization" });
+const { id, displayName, sections } = await client.getOverview();
+const organization = client.forOrganization(id);
 const { members, nextCursor } = await organization.listMembers({ search: "ada" });
 ```
 
-The proxy sends on only the routes, query parameters and headers it knows. It wants the header `sigilen-organization-request` (the typed client sends it) and, where the browser says it, a request from the same origin. It follows no redirect, and stops after 15 seconds, 64 KiB of request or 10 MiB of answer. Change these with `timeoutMs`, `maxRequestBytes` and `maxResponseBytes`. Give the browser a new session id after `finishLogin`. `examples/organization-admin` in `sigilen-react` is a whole application.
+**Refresh and `refreshLock`.** A refresh token works once. Sending it a second time ends the session, because Sigilen takes that for theft. All clients of one session, also one client per request, therefore wait for each other by their `sessionKey`. The default lock covers **one process**. Several processes, servers or isolates of a Worker need a lock that they share, for example in Redis or a Durable Object:
+
+```ts
+const refreshLock = {
+  // Hold `name` until `callback` has settled. Let a lock that nobody gives back run out, after 30 seconds or more.
+  request: (name, callback) => withSharedLock(name, callback),
+};
+```
+
+`name` is `sigilen:<client id>:<digest>`. It has a SHA-256 digest of `sessionKey`, and never a token. A fresh access token is read without the lock. `tokenCache` must return the latest write.
+
+**Signing in again.** `finishLogin` replaces the tokens and keeps nothing of the sign-in before. Its refresh token stays valid until it expires, so end the old session with `logout()` when you replace it. `logout()` runs in the same lock: a token that a refresh brings afterwards is revoked and not stored.
+
+The proxy sends on only the routes, query parameters and headers it knows. It wants the headers `sigilen-organization-request` and `sigilen-organization` (the typed client sends them) and, where the browser says it, a request from the same origin. It follows no redirect, and stops after 15 seconds, 64 KiB of request or 10 MiB of answer. Change these with `timeoutMs`, `maxRequestBytes` and `maxResponseBytes`. Give the browser a new session id after `finishLogin`. `examples/organization-admin` in `sigilen-react` is a whole application.
 
 **From the page.** A public client with a DPoP key in the browser:
 
@@ -141,13 +158,20 @@ const auth = createAuthClient({
   scope: "openid org:profile:read org:members:read",
   dpop: true,
 });
-const organization = createOrganizationApi({ issuer, auth });
+const client = createOrganizationApi({ issuer, auth });
 ```
+
+The answer to an invitation then has the invitation link in it. The client drops it, but a script on the page can read the answer. Use the proxy if that matters.
+
+- **A page names its organization.** A person can sign in to another organization in another tab, with the same session. `forOrganization(id)` sends the id with every call, and the call fails with `organization_changed` (409 from the proxy) before anything reaches Sigilen. Read the overview again then. A session of your own making for the proxy must set `organization` on its grants.
 
 - **One resource.** Sigilen does not put the Organization API and another API in one token, and this package asks for all the resources of a sign-in at once. Use a client for the Organization API alone.
 - **A change is done, or it waits.** A change answers `{ status: "done", value }` or `{ status: "approval_required", approvalId }`. The second one changed nothing: another administrator approves it, then the person repeats it.
 - **Errors** are an `OrganizationApiError` with `code`, `reason`, `status` and `requestId`. `challenge` is there when the server wants a stronger or fresh sign-in: start one with its `acrValues` and `maxAge`, then let the person repeat the change. The client never repeats it.
-- **Secrets are shown in the hosted portal only.** Through the proxy, a new provisioning token, a reset of the second factor and every change to single sign-on answer `hosted_handoff_required`. `createHandoff({ section, returnUrl })` returns an address in the portal that works once. `org_portal=closed` and `state` in the address that comes back are a hint, not a result: read the data again.
+- **No answer is not a no.** `network_error` on a change can mean that it was made. Read the data again before the person repeats it.
+- **The overview** needs `org:profile:read`. A tenant can hide the profile section, and Sigilen then leaves this scope out. `getOverview()` answers all the same: the id and name from the sign-in, the sections from its scopes, `fullAdmin: false` and no contacts.
+- **Approvals.** `mayDecideApprovals` tells whether the person may approve and reject. It is true when the sign-in holds `org:approvals:decide`, also when `fullAdmin` is false.
+- **Hosted portal only.** Through the proxy, a new provisioning token, a reset of the second factor and every change to single sign-on or branding answer `hosted_handoff_required`. The client says the same for an id with `/`, `\`, `%`, `?` or `#` in it, which it never puts in an address. `createHandoff({ section, returnUrl })` returns an address in the portal that works once. `org_portal=closed` and `state` in the address that comes back are a hint, not a result: read the data again.
 
 ## Defaults that fail closed
 

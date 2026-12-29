@@ -1,7 +1,9 @@
 import { createClient, type AuthClientOptions } from "./client.js";
+import { normalizeIssuer } from "./discovery.js";
 import { AuthError } from "./errors.js";
-import type { RefreshLock } from "./lock.js";
+import { processRefreshLock, type RefreshLock } from "./lock.js";
 import { organizationApiAudience } from "./organization.js";
+import { createCodeChallenge } from "./pkce.js";
 import type { TokenCache, TransactionStorage } from "./storage.js";
 import type { Grant, GrantRequest, LoginOptions, LoginResult, LogoutOptions, SessionSnapshot } from "./types.js";
 
@@ -25,13 +27,24 @@ export interface ServerAuthClientOptions {
   readonly scope: string;
   /** Default: the Organization API of the issuer. Sigilen does not combine that audience with another one. */
   readonly resource?: string;
-  /** One refresh at a time where several processes share `tokenCache`. */
+  /**
+   * Which session this is: the same for every client of one session, on every server, and another one for every other
+   * session. Refreshes with the same key wait for each other. The name of the lock has only a SHA-256 digest of it.
+   */
+  readonly sessionKey: string;
+  /**
+   * Needed when several processes, or isolates of a Worker, serve one session: a refresh token works once, and sending it
+   * twice ends the session. Default: a lock in this process only.
+   */
   readonly refreshLock?: RefreshLock;
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
 }
 
-/** One person's session with Sigilen, on the application's server. It has no way to read a token out. */
+/**
+ * One person's session with Sigilen, on the application's server. The snapshot has no token. `getGrant()` can read the
+ * access token, so give a page the answers of your server and never this client's.
+ */
 export interface ServerAuthClient {
   /** The address to send the browser to. For a step-up, pass `prompt: "login"` and the challenge's values. */
   loginUrl(options?: LoginOptions): Promise<string>;
@@ -62,7 +75,7 @@ export function createServerAuthClient(options: ServerAuthClientOptions): Server
     dpop: "required",
     tokenCache: options.tokenCache,
     transactionStorage: options.transactionStorage,
-    refreshLock: options.refreshLock ?? { request: async (_name, callback) => callback() },
+    refreshLock: sessionLock(options),
     refreshOnWake: false,
     navigate: (url) => {
       target = url;
@@ -99,6 +112,15 @@ export function createServerAuthClient(options: ServerAuthClientOptions): Server
   };
 }
 
+/** The client names its lock after the application alone, which would make every person wait for every other one. */
+function sessionLock({ issuer, clientId, sessionKey, refreshLock = processRefreshLock() }: ServerAuthClientOptions): RefreshLock {
+  if (sessionKey.trim() === "") throw new AuthError("invalid_request", "sessionKey is empty.");
+  const name = createCodeChallenge(JSON.stringify([normalizeIssuer(issuer), clientId, sessionKey])).then(
+    (digest) => `sigilen:${encodeURIComponent(clientId)}:${digest}`,
+  );
+  return { request: async (_name, callback) => refreshLock.request(await name, callback) };
+}
+
 function assertServerKey({ privateKey, publicKey }: CryptoKeyPair): void {
   const fits = [privateKey, publicKey].every(({ algorithm }) => algorithm.name === "ECDSA" && "namedCurve" in algorithm && algorithm.namedCurve === "P-256");
   if (!fits || !privateKey.usages.includes("sign")) {
@@ -107,7 +129,8 @@ function assertServerKey({ privateKey, publicKey }: CryptoKeyPair): void {
   if (privateKey.extractable) throw new AuthError("invalid_request", "The private key of dpopKey must not be extractable.");
 }
 
-function clientAuthenticator({ clientAuthentication, clientId, issuer }: ServerAuthClientOptions) {
+function clientAuthenticator({ clientAuthentication, clientId, ...options }: ServerAuthClientOptions) {
+  const issuer = normalizeIssuer(options.issuer);
   if (clientAuthentication.method === "client_secret_basic") {
     const { clientSecret } = clientAuthentication;
     if (clientSecret.length === 0) throw new AuthError("invalid_request", "The client secret is empty.");

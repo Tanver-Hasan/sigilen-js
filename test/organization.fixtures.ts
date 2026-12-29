@@ -31,7 +31,66 @@ export const domain = {
   txt_record: { type: "TXT", name: "_sigilen.acme.example", value: "sigilen-verify=abc" },
   verified_at: null,
 };
-export const connection = { id: "con_1", kind: "oidc", name: "Entra", enabled: true, test: { passed: true, tested_at: 1_700_000_000 } };
+export const connection = {
+  id: "con_1",
+  kind: "oidc",
+  name: "Entra",
+  enabled: true,
+  created_at: 1_700_000_000,
+  callback_url: `${ISSUER}/federation/callback`,
+  test: { passed: true, tested_at: 1_700_000_000 },
+  client_id: "abc",
+  discovery_url: "https://idp.acme.example/.well-known/openid-configuration",
+  client_secret_expires_at: null,
+};
+export const samlConnection = {
+  id: "con_2",
+  kind: "saml",
+  name: "Okta",
+  enabled: false,
+  created_at: 1_700_000_000,
+  callback_url: `${ISSUER}/saml/acs`,
+  test: null,
+  idp_entity_id: "https://idp.acme.example",
+  sso_url: "https://idp.acme.example/sso",
+  sso_binding: "redirect",
+  metadata_url: null,
+  certificate_count: 1,
+  certificates: [{ fingerprint_sha256: "ab:cd", valid_until: 1_800_000_000 }],
+  want_responses_signed: true,
+  sp_metadata_url: `${ISSUER}/saml/metadata`,
+};
+export const group = {
+  id: "grp_1",
+  name: "Engineering",
+  external_id: null,
+  member_count: 3,
+  roles: [{ id: "role_1", name: "Editor" }],
+  updated_at: 1_700_000_000,
+};
+const theme = {
+  primary_color: "#123456",
+  secondary_color: "#234567",
+  background_color: "#ffffff",
+  text_color: "#000000",
+  logo_url: null,
+  font_family: "Inter",
+};
+export const branding = {
+  tenant: theme,
+  profile: null,
+  own: { primary_color: "#123456", resettable: true, has_custom_css: false },
+  effective: { ...theme, favicon_url: null, color_scheme: "light" },
+};
+export const agentGrant = {
+  id: "agr_1",
+  agent: { id: "agt_1", purpose: "Travel desk", platform: "custom", stop_level: "none" },
+  member: { user_id: "user-1", email: "ada@acme.example" },
+  scopes: ["orders:read"],
+  created_at: 1_700_000_000,
+  expires_at: null,
+  given_for_organization: true,
+};
 export const logStream = {
   id: "str_1",
   kind: "webhook",
@@ -46,6 +105,9 @@ export const auditEvent = {
   timestamp: "2026-12-01T10:00:00.000Z",
   event_type: "organization_updated",
   outcome: "success",
+  category: "organization",
+  webhook_event: "organization.updated",
+  actor_type: "user",
   actor_id: "user-1",
   user_id: null,
   target_id: null,
@@ -79,6 +141,7 @@ export const provisioning = {
       last_activity_at: null,
     },
   ],
+  group_roles: [{ id: "role_1", name: "Editor", slug: "org-editor", source: "organization" }],
 };
 
 /** One call of every route: what it sends, and an answer that it reads. */
@@ -98,7 +161,7 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
   sendPasswordReset: [(api) => api.sendPasswordReset("u1"), "POST /members/u1/password-reset", { sent: true }],
   endSessions: [(api) => api.endSessions("u1"), "POST /members/u1/sessions/end", { scope: "organization_only" }],
   listAssignableRoles: [(api) => api.listAssignableRoles(), "GET /assignable-roles", { roles: [{ id: "r1", name: "Editor", slug: "org-editor", source: "organization" }] }],
-  listInvitations: [(api) => api.listInvitations(), "GET /invitations", { invitations: [invitation], next_cursor: null }],
+  listInvitations: [(api) => api.listInvitations({ limit: 20 }), "GET /invitations?limit=20", { invitations: [invitation], next_cursor: null }],
   invite: [
     (api) => api.invite({ email: "bo@acme.example", roleIds: ["r1"] }),
     "POST /invitations",
@@ -114,6 +177,7 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
   verifyDomain: [(api) => api.verifyDomain("dom_1"), "POST /domains/dom_1/verify", { outcome: "not_verified" }],
   removeDomain: [(api) => api.removeDomain("dom_1"), "DELETE /domains/dom_1", {}],
   listConnections: [(api) => api.listConnections(), "GET /sso/connections", { connections: [connection] }],
+  getConnection: [(api) => api.getConnection("con_1"), "GET /sso/connections/con_1", connection],
   getConnectionChange: [
     (api) => api.getConnectionChange({ id: "con_1" }),
     "GET /sso/connections/con_1/change",
@@ -125,6 +189,12 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
     "DELETE /provisioning/tokens/tok_1",
     {},
   ],
+  listProvisioningGroups: [
+    (api) => api.listProvisioningGroups({ directoryId: "dir_1", cursor: "2" }),
+    "GET /provisioning/groups?directory_id=dir_1&cursor=2",
+    { groups: [group], group_count: 1, next_cursor: null },
+  ],
+  setGroupRole: [(api) => api.setGroupRole("grp_1", { roleId: "role_1", mapped: true }), "PUT /provisioning/groups/grp_1/roles", { changed: true }],
   getSecurityPolicy: [(api) => api.getSecurityPolicy(), "GET /security-policy", securityPolicy],
   updateSecurityPolicy: [(api) => api.updateSecurityPolicy({ mfaRequired: true }), "PUT /security-policy", {}],
   listLogStreams: [(api) => api.listLogStreams(), "GET /log-streams", { log_streams: [logStream] }],
@@ -134,6 +204,9 @@ export const EVERY_CALL: Readonly<Record<OrganizationCall, readonly [run: (api: 
     logStream,
   ],
   deleteLogStream: [(api) => api.deleteLogStream("str_1"), "DELETE /log-streams/str_1", {}],
+  getBranding: [(api) => api.getBranding(), "GET /branding", branding],
+  listAgentGrants: [(api) => api.listAgentGrants({ cursor: "c2" }), "GET /agent-grants?cursor=c2", { agent_grants: [agentGrant], next_cursor: null }],
+  stopAgentGrant: [(api) => api.stopAgentGrant("agr_1"), "DELETE /agent-grants/agr_1", {}],
   listAuditEvents: [
     (api) => api.listAuditEvents({ from: "2026-12-01", cursor: "1:evt_1" }),
     "GET /audit-events?from=2026-12-01&cursor=1%3Aevt_1",

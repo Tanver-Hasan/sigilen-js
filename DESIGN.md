@@ -63,6 +63,14 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **A server entry for the Organization API.** `@sigilen/auth/server` has `createOrganizationApiProxy` and `createServerAuthClient`. The Organization API takes only sender-constrained tokens, and `@sigilen/server` accepts only bearer tokens today, so the sign-in, refresh and DPoP code of this package is used on the server too, instead of a second copy. What differs there: the client authenticates (`client_secret_basic`, or an assertion that the application makes), PAR is used whenever it is advertised, the DPoP key belongs to the server and survives a sign-out, there is no message to other tabs, and a bearer token is refused. It uses Web APIs only, so it runs in Node.js and in Workers.
 
+**One lock for one session.** The browser client names its lock after the application, because a browser has one session for it. A server has many, so `createServerAuthClient` names the lock after a digest of `sessionKey`. The key is required: a client cannot tell by itself which other clients share its store, and a mistake there ends sessions at random. The default lock covers one process, and a fresh token is read without it.
+
+**A sign-out wins.** It clears the store at once, then again inside the lock, and revokes the newest refresh token it finds. It waits at most 5 seconds for a holder that hangs. A refresh that ends later finds that the session is gone, and revokes what it got.
+
+**A page names the organization that it shows.** One cookie is one session, and another tab can change its organization. User ids are the same in every organization, so a call that names none could change the wrong one. `createOrganizationApi` therefore has only `getOverview()` until the page has said which organization it means. The id is compared with the token's claim at the moment the token is sent. This is for the page's sake: Sigilen still decides by the token.
+
+**The overview without the profile.** The scopes in a token are already cut down to what the role and the tenant allow. When the profile scope is missing, the sections are read from them, so that the other parts of a page still work.
+
 **The proxy has a list of routes, not a prefix.** The client and the proxy share one table of routes. An address is split into segments, each one is decoded and checked, and a new address is built from them. A route that can answer with a one-time secret is not on the list. New routes of the API therefore need a release, and a mistake in the check cannot open the rest of the issuer.
 
 **UserInfo is a copy of known claims.** `fetchUser()` returns `sub`, name, email, and phone claims. It drops every other field so a surprising claim is not treated as application state.
