@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `createOrganizationApi`: a typed client for the Organization API (`{issuer}/org/v1`), for a page behind a proxy (`apiBase`) or with a token of its own (`issuer` and `auth`). `OrganizationApiError` carries the refusal's reason, the request id and a step-up challenge.
+- New entry `@sigilen/auth/server` for Node.js and Workers: `createOrganizationApiProxy`, which keeps the tokens and the DPoP key on the server, and `createServerAuthClient`, the sign-in of a confidential client with sender-constrained tokens. The browser entry still refuses `clientSecret`.
+- CONTRACT.md §14.6: the rules and scenarios of an Organization API proxy. §14.3 allows DPoP tokens in a server login SDK.
+
 ## 0.1.0-alpha.1
 
 - The package is renamed from `@verifyx/auth` to `@sigilen/auth` (the alpha.0 tarball was `verifyx-auth-0.1.0-alpha.0.tgz`; this one is `sigilen-auth-0.1.0-alpha.1.tgz`). VerifyX references throughout are now Sigilen.

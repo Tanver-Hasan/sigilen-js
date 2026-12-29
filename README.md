@@ -2,7 +2,7 @@
 
 Framework-agnostic TypeScript client for Sigilen sign-in and scoped API access. React, Next.js, and other adapters should sit on this package. They should not start a second OAuth implementation.
 
-This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. A confidential client belongs in `@sigilen/server`, which is not part of this package. Passing `clientSecret` throws `client_secret_unsupported`.
+This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. Passing `clientSecret` throws `client_secret_unsupported`. A server-rendered app that signs people in belongs in `@sigilen/server`. The separate entry `@sigilen/auth/server` has only what a [proxy for the Organization API](#organization-api) needs.
 
 ## Install
 
@@ -86,6 +86,68 @@ The DPoP key stays in IndexedDB until `logout()`. A reload does not delete it. T
 Public clients: Sigilen cancels the refresh token it just received and returns a new one. This client never sends a refresh token twice, and it does not retry a refresh whose response was lost. If that lost response had already rotated the token, the next refresh gets `invalid_grant` and the session is cleared then. One tab, and other tabs through the Web Locks API, share one refresh. The session is cleared on `invalid_grant`, `invalid_client`, or `unauthorized_client`, and when the server does not return a new refresh token. `invalid_target`, `invalid_scope`, a network failure, or a 5xx response keeps the session. A token inside the refresh window is renewed when the application asks for it, and again when the tab becomes visible, focused, or online. `logout()` also tells other open tabs of this client to drop their session. The message contains no token. `destroy()` removes those listeners.
 
 `appState` has to be a same-origin path such as `/orders`. `safeReturnTo` turns anything else into `/`.
+
+## Organization API
+
+`createOrganizationApi` is a typed client for `{issuer}/org/v1`, where an administrator of an organization manages its members, roles, domains and sign-in from your application. The person acts with their own rights; Sigilen checks every call. `@sigilen/react/org-admin` has ready parts on top of it.
+
+There are two ways to use it. The methods are the same.
+
+**Through your server (recommended).** Tokens stay on the server, and the page has only your session cookie:
+
+```ts
+// On the server: Node.js 22+ or a Worker.
+import { createOrganizationApiProxy, createServerAuthClient } from "@sigilen/auth/server";
+
+const proxy = createOrganizationApiProxy({
+  issuer,
+  basePath: "/api/organization",
+  session: (request) => findSession(request)?.client ?? null, // from your own cookie
+});
+// (request: Request) => Promise<Response>
+
+// One per signed-in person. finishLogin, getGrant and the proxy use it.
+const client = createServerAuthClient({
+  issuer,
+  clientId,
+  redirectUri,
+  clientAuthentication: { method: "client_secret_basic", clientSecret },
+  dpopKey, // one ES256 key pair of the server, not extractable
+  tokenCache, // this person's tokens, in your session store
+  transactionStorage, // this person's sign-in in progress
+  scope: "openid offline_access org:profile:read org:members:read org:members:manage",
+});
+const url = await client.loginUrl({ organization: "acme" });
+```
+
+```ts
+// On the page.
+import { createOrganizationApi } from "@sigilen/auth";
+
+const organization = createOrganizationApi({ apiBase: "/api/organization" });
+const { members, nextCursor } = await organization.listMembers({ search: "ada" });
+```
+
+The proxy sends on only the routes, query parameters and headers it knows. It wants the header `sigilen-organization-request` (the typed client sends it) and, where the browser says it, a request from the same origin. It follows no redirect, and stops after 15 seconds, 64 KiB of request or 10 MiB of answer. Change these with `timeoutMs`, `maxRequestBytes` and `maxResponseBytes`. Give the browser a new session id after `finishLogin`. `examples/organization-admin` in `sigilen-react` is a whole application.
+
+**From the page.** A public client with a DPoP key in the browser:
+
+```ts
+const auth = createAuthClient({
+  issuer,
+  clientId,
+  redirectUri,
+  resource: organizationApiAudience(issuer),
+  scope: "openid org:profile:read org:members:read",
+  dpop: true,
+});
+const organization = createOrganizationApi({ issuer, auth });
+```
+
+- **One resource.** Sigilen does not put the Organization API and another API in one token, and this package asks for all the resources of a sign-in at once. Use a client for the Organization API alone.
+- **A change is done, or it waits.** A change answers `{ status: "done", value }` or `{ status: "approval_required", approvalId }`. The second one changed nothing: another administrator approves it, then the person repeats it.
+- **Errors** are an `OrganizationApiError` with `code`, `reason`, `status` and `requestId`. `challenge` is there when the server wants a stronger or fresh sign-in: start one with its `acrValues` and `maxAge`, then let the person repeat the change. The client never repeats it.
+- **Secrets are shown in the hosted portal only.** Through the proxy, a new provisioning token, a reset of the second factor and every change to single sign-on answer `hosted_handoff_required`. `createHandoff({ section, returnUrl })` returns an address in the portal that works once. `org_portal=closed` and `state` in the address that comes back are a hint, not a result: read the data again.
 
 ## Defaults that fail closed
 

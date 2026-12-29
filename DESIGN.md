@@ -59,7 +59,11 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 **PAR is the authorize request when the issuer requires it.** The token endpoint still sees the code and the PKCE verifier. The browser is redirected with `client_id` and `request_uri` only. A missing endpoint fails closed.
 
-**No client secret.** This package does not have a confidential-client mode. `clientSecret` throws `client_secret_unsupported`. Server apps belong in `@sigilen/server`.
+**No client secret in the browser entry.** `clientSecret` throws `client_secret_unsupported`. Server-rendered apps belong in `@sigilen/server`.
+
+**A server entry for the Organization API.** `@sigilen/auth/server` has `createOrganizationApiProxy` and `createServerAuthClient`. The Organization API takes only sender-constrained tokens, and `@sigilen/server` accepts only bearer tokens today, so the sign-in, refresh and DPoP code of this package is used on the server too, instead of a second copy. What differs there: the client authenticates (`client_secret_basic`, or an assertion that the application makes), PAR is used whenever it is advertised, the DPoP key belongs to the server and survives a sign-out, there is no message to other tabs, and a bearer token is refused. It uses Web APIs only, so it runs in Node.js and in Workers.
+
+**The proxy has a list of routes, not a prefix.** The client and the proxy share one table of routes. An address is split into segments, each one is decoded and checked, and a new address is built from them. A route that can answer with a one-time secret is not on the list. New routes of the API therefore need a release, and a mistake in the check cannot open the rest of the issuer.
 
 **UserInfo is a copy of known claims.** `fetchUser()` returns `sub`, name, email, and phone claims. It drops every other field so a surprising claim is not treated as application state.
 
@@ -85,5 +89,6 @@ These come from the authorization server, not from a generic OAuth sketch:
 
 - JAR. A browser must not hold the client private key. That belongs in `@sigilen/server`.
 - CIBA, the device grant, and token exchange. Those are not a browser sign-in.
+- Cookies, sessions and routes for a server app. The application brings its own, or uses `@sigilen/server`.
 - A server helper that calls AuthZEN with a client-credentials token.
 - A back-end-for-frontend that keeps the refresh token in an `HttpOnly` cookie. That is a second package.

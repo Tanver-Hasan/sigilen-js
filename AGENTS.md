@@ -76,7 +76,7 @@ The SDKs are private for now and will be open-sourced. Everything committed, and
 
 ## Platform: browser core (this repository)
 
-- Runs in browsers. Node is only for tests and builds. Use Web APIs only (`fetch`, WebCrypto, `URL`, Web Locks, `BroadcastChannel`, `history`). No Node built-ins in `src/`.
+- Runs in browsers. Node is only for tests and builds. Use Web APIs only (`fetch`, WebCrypto, `URL`, Web Locks, `BroadcastChannel`, `history`). No Node built-ins in `src/`. The entry `src/server.ts` runs on servers (Node.js and Workers) and keeps to the same Web APIs. The browser entry never imports it.
 - Storage: memory by default. With no `tokenCache`, the refresh token stays in the Web Worker from `src/refresh-vault.ts` and is omitted from `getTokens()`, the session, and the cache. `sessionStorage` only through the explicit `sessionTokenCache()`, which turns the worker off. Never `localStorage`, never cookies (CONTRACT §7). `destroy()` terminates the worker.
 - Cross-tab work uses `navigator.locks`, with the in-process queue as a fallback, and re-reads the token cache inside the lock (CONTRACT §5.1).
 - Every `addEventListener` and channel opened by the client is released by `destroy()`.
