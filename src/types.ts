@@ -52,6 +52,13 @@ export interface GrantRequest {
   readonly allowedOrigins?: readonly string[];
   /** Bypass token leeway check and rotate the refresh token immediately. */
   readonly forceRefresh?: boolean;
+  /**
+   * With `forceRefresh`, after an API refused the token of this handle: refresh only while that token is still the one that
+   * is held. Several calls that are refused together then cause one refresh.
+   */
+  readonly replaces?: Grant;
+  /** Id of the organization that the caller means. The session of another one fails with `organization_changed`. */
+  readonly organization?: string;
 }
 
 /**
@@ -83,6 +90,8 @@ export interface Grant {
   readonly audience: string;
   readonly scope: string;
   readonly expiresAt: number;
+  /** The organization that the token is for, as its claims name it. For display and comparison. */
+  readonly organization?: { readonly id: string; readonly name?: string };
   accessToken(): Promise<string>;
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }

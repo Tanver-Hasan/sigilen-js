@@ -1501,6 +1501,43 @@ describe("createAuthClient", () => {
     assert.equal(cache.read(), null);
   });
 
+  for (const [where, tokenCache] of [["the page", memoryTokenCache()], ["the worker", undefined]] as const) {
+    it(`C-50 revokes a refresh token that arrives after the sign-out, held by ${where}`, async () => {
+      const keys = await createSigningKeys();
+      let authorize = "";
+      let release = (): void => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const revoked: (string | null)[] = [];
+      const scripted = scriptedFetch(keys, {
+        tokenResponse: async (body) => {
+          const nowSec = NOW / 1000;
+          if (body.get("grant_type") === "refresh_token") {
+            await gate;
+            return { access_token: await signAccessToken(keys, { nowSec, expiresIn: 3600 }), token_type: "Bearer", refresh_token: "rt-2" };
+          }
+          const access = await signAccessToken(keys, { nowSec, expiresIn: 30 });
+          const id = await signIdToken(keys, { nowSec, nonce: nonceFrom(authorize), accessToken: access });
+          return { access_token: access, token_type: "Bearer", refresh_token: "rt-1", id_token: id };
+        },
+      });
+      const fetchImpl: typeof fetch = async (input, init) => {
+        if (!String(input).endsWith("/revoke")) return scripted(input, init);
+        revoked.push(new URLSearchParams(String(init?.body)).get("token"));
+        return new Response(null, { status: 200 });
+      };
+      const client = clientWith(fetchImpl, (url) => (authorize = url), { leewaySeconds: 60, ...(tokenCache !== undefined ? { tokenCache } : {}) });
+      await client.startLogin();
+      await client.finishLogin(callback(authorizeUrl(authorize).searchParams.get("state") ?? ""));
+      const pending = client.getGrant();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.logout();
+      release();
+      await assert.rejects(pending, (error: unknown) => error instanceof AuthError && error.code === "interaction_required");
+      assert.equal(revoked.at(-1), "rt-2");
+      assert.equal(client.getSnapshot().status, "anonymous");
+    });
+  }
+
   it("awaits startup restore before validating API targets in fetch", async () => {
     const keys = await createSigningKeys();
     const cache = memoryTokenCache();
