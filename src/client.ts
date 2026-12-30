@@ -41,6 +41,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_TRANSACTIONS = 4;
 const MAX_AUDIENCES = 8;
 const SILENT_COOLDOWN_MS = 60_000;
+/** A holder that hangs must not keep a person from signing out. */
+const LOGOUT_LOCK_WAIT_MS = 5_000;
 const CLEAR_REFRESH = new Set(["invalid_grant", "invalid_client", "unauthorized_client"]);
 const SILENT_ERRORS = new Set(["login_required", "consent_required", "interaction_required"]);
 
@@ -176,6 +178,11 @@ interface Session {
   readonly requestedScope: string;
 }
 
+interface Renewal {
+  readonly force?: boolean;
+  readonly refused?: string | undefined;
+}
+
 interface TokenResponse {
   readonly access_token: string;
   readonly token_type: string;
@@ -211,6 +218,18 @@ export function safeReturnTo(appState: string | undefined, fallback = "/"): stri
 }
 
 export function createAuthClient(options: AuthClientOptions): AuthClient {
+  return createClient(options, undefined);
+}
+
+/** What a client on the application's server does differently. Not exported from the browser entry. */
+export interface ServerSide {
+  /** The server's key. Every person's tokens are bound to it, so signing one of them out does not delete it. */
+  readonly dpopKey: CryptoKeyPair;
+  /** Adds client authentication. Called for every request, also for the one repeated with a DPoP nonce. */
+  authenticate(headers: Headers, body: URLSearchParams): Promise<void>;
+}
+
+export function createClient(options: AuthClientOptions, server: ServerSide | undefined): AuthClient {
   rejectClientSecret(options);
   const issuer = normalizeIssuer(options.issuer);
   assertApplicationUrl(options.redirectUri, "redirectUri");
@@ -242,7 +261,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const chain: LockChain = { current: Promise.resolve() };
   const refreshLock = options.refreshLock ?? browserRefreshLock();
   const lockName = `sigilen:${encodeURIComponent(options.clientId)}`;
+  /** This client is inside the lock now. */
+  let holding = false;
   const nonces = new Map<string, string>();
+  /** The token that a handle sent last, so that a refused one is replaced once and not once for every call. */
+  const sentTokens = new WeakMap<Grant, string>();
   const inflightRedirects = new Map<string, Promise<LoginResult>>();
   let dpopChoice: boolean | undefined;
   let dpopKeyPromise: Promise<CryptoKeyPair> | null = null;
@@ -250,7 +273,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   let popupCleanup: (() => void) | undefined;
   let popupReject: ((error: AuthError) => void) | undefined;
   let wake: ((event: Event) => void) | undefined;
-  const logoutChannel = openLogoutChannel();
+  // One server process holds many people's clients: a message to "other tabs" would sign all of them out.
+  const logoutChannel = server === undefined ? openLogoutChannel() : undefined;
 
   const ready = restore();
   if (options.refreshOnWake !== false) attachWakeRefresh();
@@ -308,7 +332,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       sessionEnded: () => {
         forgetSession(null);
         logoutChannel?.postMessage({ type: "logout" });
-        if (options.dpop !== false) {
+        if (options.dpop !== false && server === undefined) {
           dpopKeyPromise = null;
           dpopChoice = undefined;
           void deleteDpopKey(options.clientId).catch(() => undefined);
@@ -449,7 +473,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     if (idTokenHint !== undefined) params.set("id_token_hint", idTokenHint);
     if (claims !== undefined) params.set("claims", claims);
     if (await useDpop(metadata)) params.set("dpop_jkt", await publicKeyThumbprint(await dpopKey()));
-    const usePar = metadata.pushedAuthorizationRequestEndpoint !== undefined && (metadata.requirePushedAuthorizationRequests || options.par === true);
+    const usePar = metadata.pushedAuthorizationRequestEndpoint !== undefined && (metadata.requirePushedAuthorizationRequests || options.par === true || server !== undefined);
     if (metadata.requirePushedAuthorizationRequests && metadata.pushedAuthorizationRequestEndpoint === undefined) {
       throw new AuthError("par_required", "This issuer requires a pushed authorization request, and discovery did not publish the endpoint.");
     }
@@ -581,16 +605,32 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     assertLive();
     if (request.resource !== undefined) assertResource(request.resource);
     if (request.scope !== undefined) assertScope(request.scope);
-    return exclusive(async () => {
-      await ensureGrant(request.resource, request.forceRefresh === true);
-      const audience = request.resource ?? session.resources[0] ?? issuer;
-      const held = session.tokens.get(audience);
-      if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
-      if (request.scope !== undefined && !scopeCovers(held.scope, request.scope)) {
-        throw new AuthError("insufficient_scope", "The access token does not include the requested scope.");
-      }
-      return asGrant(audience, request.allowedOrigins);
+    const held = await tokenFor(request.resource, {
+      force: request.forceRefresh === true,
+      ...(request.replaces !== undefined ? { refused: sentTokens.get(request.replaces) } : {}),
     });
+    assertOrganization(held, request.organization);
+    if (request.scope !== undefined && !scopeCovers(held.scope, request.scope)) {
+      throw new AuthError("insufficient_scope", "The access token does not include the requested scope.");
+    }
+    return asGrant(held, request.allowedOrigins, request.organization);
+  }
+
+  /** Refuses a token of another organization than the one that the caller means. */
+  function assertOrganization(held: HeldToken, expected: string | undefined): void {
+    if (expected !== undefined && organizationOf(held)?.id !== expected) {
+      throw new AuthError("organization_changed", "This session is for another organization.");
+    }
+  }
+
+  /** None when the ID token and the access token do not agree. */
+  function organizationOf(held: HeldToken): Grant["organization"] {
+    const claims = [claimsOf(held.token), session.idToken === undefined ? {} : claimsOf(session.idToken)];
+    const ids = new Set(claims.map((item) => item["org_id"]).filter((id) => typeof id === "string" && id !== ""));
+    const [id] = ids;
+    if (typeof id !== "string" || ids.size !== 1) return undefined;
+    const name = claims.map((item) => item["org_name"]).find((item) => typeof item === "string" && item !== "");
+    return { id, ...(typeof name === "string" ? { name } : {}) };
   }
 
   async function getTokens(): Promise<TokenSet> {
@@ -636,7 +676,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     const first = await callApi(url, init, resource);
     if (first.status !== 401 || !hasRefresh()) return first;
     await exclusive(async () => {
-      await ensureGrant(resource, true);
+      await ensureGrant(resource, { force: true });
     });
     return callApi(url, init, resource);
   }
@@ -679,7 +719,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (!scopeCovers(held.scope, "openid")) {
         throw new AuthError("insufficient_scope", "The access token does not include the requested scope.");
       }
-      return asGrant(audience, [userinfoOrigin]);
+      return asGrant(held, [userinfoOrigin]);
     });
     const response = await grant.fetch(metadata.userinfoEndpoint, { method: "GET" });
     if (response.status === 401) throw new AuthError("invalid_token", "The user info request was rejected.");
@@ -698,25 +738,29 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     await ready;
     assertLive();
     if (logoutOptions.returnTo !== undefined) assertApplicationUrl(logoutOptions.returnTo, "returnTo");
+    // From here on, an answer to a refresh that is still on its way is revoked and not stored.
     generation += 1;
-    const refreshToken = session.refreshToken;
+    let { refreshToken, idToken } = session;
     const heldInVault = session.refreshHeld === true;
-    const idToken = session.idToken;
     session = emptySession();
-    await tokenCache.clear();
+    // Another client of this session may have stored a newer token than the one that this client knows.
+    const takeStored = async (): Promise<void> => {
+      const stored = await tokenCache.read();
+      if (stored !== null) await tokenCache.clear();
+      refreshToken = stored?.refreshToken ?? refreshToken;
+      idToken = stored?.idToken ?? idToken;
+    };
+    await takeStored();
     publish(null);
     logoutChannel?.postMessage({ type: "logout" });
     const metadata = await loadMetadata().catch(() => null);
-    if (metadata?.revocationEndpoint !== undefined && (refreshToken !== undefined || heldInVault)) {
-      const body = new URLSearchParams({
-        token_type_hint: "refresh_token",
-        client_id: options.clientId,
-      });
-      if (refreshToken !== undefined) body.set("token", refreshToken);
-      await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
-    }
+    await insideLock(async () => {
+      // It may also have been about to store one just now.
+      await takeStored();
+      if (metadata !== null && (refreshToken !== undefined || heldInVault)) await revoke(metadata, refreshToken);
+    });
     await vault?.clear();
-    if (options.dpop !== false) {
+    if (options.dpop !== false && server === undefined) {
       dpopKeyPromise = null;
       dpopChoice = undefined;
       await deleteDpopKey(options.clientId).catch(() => undefined);
@@ -728,6 +772,41 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (logoutOptions.returnTo !== undefined) url.searchParams.set("post_logout_redirect_uri", logoutOptions.returnTo);
       navigate(url.href);
     }
+  }
+
+  /**
+   * Runs `task` once, inside the lock. A holder that hangs and a lock that fails do not stop it: a client that refreshes at
+   * the same time finds no stored session afterwards, and drops what it got.
+   */
+  async function insideLock(task: () => Promise<void>): Promise<void> {
+    if (holding) return task();
+    let run: Promise<void> | undefined;
+    const once = (): Promise<void> => (run ??= task());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, LOGOUT_LOCK_WAIT_MS);
+    });
+    await Promise.race([exclusive(once).catch(() => undefined), patience]);
+    clearTimeout(timer);
+    await once();
+  }
+
+  /** `refreshToken`: absent when the vault holds it. A failure changes nothing for the person. */
+  async function revoke(metadata: AuthorizationServerMetadata, refreshToken: string | undefined): Promise<void> {
+    if (metadata.revocationEndpoint === undefined) return;
+    const body = new URLSearchParams({ token_type_hint: "refresh_token", client_id: options.clientId });
+    if (refreshToken !== undefined) body.set("token", refreshToken);
+    await postForm(metadata.revocationEndpoint, body).catch(() => undefined);
+  }
+
+  /** The session ended while these tokens were on their way. They are not kept, and do not stay usable. */
+  async function discardLate(metadata: AuthorizationServerMetadata, tokens: TokenResponse): Promise<never> {
+    if (tokens.refresh_token !== undefined) await revoke(metadata, tokens.refresh_token);
+    if (tokens.refreshHeld === true && !destroyed) {
+      await revoke(metadata, undefined);
+      await vault?.clear();
+    }
+    throw new AuthError("interaction_required", "Sign in again to continue.");
   }
 
   function destroy(): void {
@@ -756,14 +835,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       code_verifier: transaction.codeVerifier,
     });
     for (const resource of transaction.resources) body.append("resource", resource);
-    session = { ...session, resources: transaction.resources, requestedScope: transaction.scope };
     const tokens = await requestToken(metadata, body);
-    if (destroyed || generation !== startGen) {
-      if (tokens.refreshHeld === true) void vault?.clear();
-      throw new AuthError("interaction_required", "Sign in again to continue.");
-    }
+    if (destroyed || generation !== startGen) return discardLate(metadata, tokens);
     const audiences = transaction.resources.length > 0 ? transaction.resources : [metadata.issuer];
+    // Nothing of an earlier sign-in goes on: it may be another person's, or another organization's.
     await acceptTokens(metadata, tokens, {
+      base: { ...emptySession(), resources: transaction.resources, requestedScope: transaction.scope },
       audiences,
       requestedScope: transaction.scope,
       nonce: transaction.scope.split(" ").includes("openid") ? transaction.nonce : undefined,
@@ -774,7 +851,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     return tokens.authorization_details;
   }
 
-  async function ensureGrant(resource: string | undefined, renew = false): Promise<void> {
+  /** `refused`: the token that an API did not take. Another one that is here by now is used, without a refresh. */
+  async function ensureGrant(resource: string | undefined, { force = false, refused }: Renewal = {}): Promise<void> {
     const startGen = generation;
     const metadata = await loadMetadata();
     if (destroyed || generation !== startGen) throw new AuthError("interaction_required", "Sign in again to continue.");
@@ -786,7 +864,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     }
     const audience = resource ?? session.resources[0] ?? metadata.issuer;
     const held = session.tokens.get(audience);
-    if (!renew && held !== undefined && held.expiresAt - leewayMs > now()) return;
+    const renew = force && (refused === undefined || held?.token === refused);
+    if (!renew && isFresh(held)) return;
     if (!hasRefresh()) {
       if (!renew && held !== undefined && held.expiresAt > now()) return;
       throw new AuthError(
@@ -810,20 +889,32 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (error instanceof AuthError && CLEAR_REFRESH.has(error.code)) forgetSession(error.code);
       throw error;
     }
-    if (destroyed || generation !== startGen) {
-      if (tokens.refreshHeld === true) void vault?.clear();
-      throw new AuthError("interaction_required", "Sign in again to continue.");
+    // A client that was destroyed meanwhile still stores the token: the one before is spent, and others may share the store.
+    if (generation !== startGen || (await signedOutElsewhere())) {
+      if (generation === startGen) forgetSession(null);
+      return discardLate(metadata, tokens);
     }
     if (tokens.refresh_token === undefined && tokens.refreshHeld !== true) {
       forgetSession("invalid_grant");
       throw new AuthError("invalid_grant", "The authorization server did not rotate the refresh token.");
     }
     await acceptTokens(metadata, tokens, {
+      base: session,
       audiences: [audience],
       requestedScope: held?.scope ?? session.requestedScope,
       requireIdToken: false,
       generation: startGen,
     });
+    assertLive();
+  }
+
+  /** The stored session is gone. A store that cannot be read says nothing about that. */
+  async function signedOutElsewhere(): Promise<boolean> {
+    try {
+      return (await tokenCache.read()) === null;
+    } catch {
+      return false;
+    }
   }
 
   function audienceAllowed(resource: string, issuerUrl: string): boolean {
@@ -835,12 +926,14 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     metadata: AuthorizationServerMetadata,
     tokens: TokenResponse,
     expected: {
+      /** What the new tokens are added to. */
+      readonly base: Session;
       readonly audiences: readonly string[];
       readonly requestedScope: string;
       readonly nonce?: string;
       readonly requireIdToken: boolean;
       readonly maxAge?: number;
-      readonly generation?: number;
+      readonly generation: number;
     },
   ): Promise<void> {
     const tokenType = assertTokenType(tokens.token_type, await useDpop(metadata), options.dpop === "required");
@@ -852,11 +945,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     }
     const receivedAt = now();
     const expiresAt = typeof tokens.expires_in === "number" ? receivedAt + tokens.expires_in * 1000 : (expiresAtFromToken(tokens.access_token) ?? receivedAt);
-    const existing = session.tokens.get(expected.audiences[0] ?? "");
+    const { base } = expected;
+    const existing = base.tokens.get(expected.audiences[0] ?? "");
     const scope = tokens.scope ?? existing?.scope ?? expected.requestedScope;
-    let user = session.user;
-    let idToken = session.idToken;
-    let authTime = session.authTime;
+    let user = base.user;
+    let idToken = base.idToken;
+    let authTime = base.authTime;
     if (tokens.id_token !== undefined) {
       const verified = await verifyWithRotation(metadata, (keys) => verifyId(tokens.id_token as string, keys, metadata, expected.nonce));
       if (verified.accessTokenHash !== undefined && !verified.algorithm.startsWith("ML-DSA")) {
@@ -865,7 +959,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
           throw new AuthError("invalid_token", "The ID token is not bound to this access token.");
         }
       }
-      if (!expected.requireIdToken && session.user !== null && continuesSession(session.user, session.authTime, verified) === false) {
+      if (!expected.requireIdToken && base.user !== null && continuesSession(base.user, base.authTime, verified) === false) {
         if (tokens.refreshHeld === true) {
           session = {
             tokens: session.tokens,
@@ -890,11 +984,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     } else if (expected.requireIdToken) {
       throw new AuthError("invalid_token", "The token response did not include an ID token.");
     }
-    if (destroyed || (expected.generation !== undefined && generation !== expected.generation)) {
-      if (tokens.refreshHeld === true) void vault?.clear();
-      throw new AuthError("interaction_required", "Sign in again to continue.");
-    }
-    const next = new Map(session.tokens);
+    if (generation !== expected.generation) return discardLate(metadata, tokens);
+    const next = new Map(base.tokens);
     const held: HeldToken = {
       audience: "",
       token: tokens.access_token,
@@ -904,12 +995,12 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     };
     for (const audience of expected.audiences) next.set(audience, { ...held, audience });
     const refreshHeld = tokens.refreshHeld === true;
-    const refreshToken = refreshHeld ? undefined : (tokens.refresh_token ?? (session.refreshHeld === true ? undefined : session.refreshToken));
+    const refreshToken = refreshHeld ? undefined : tokens.refresh_token;
     session = {
       tokens: next,
       user,
-      resources: session.resources,
-      requestedScope: session.requestedScope,
+      resources: base.resources,
+      requestedScope: base.requestedScope,
       ...(refreshToken !== undefined ? { refreshToken } : {}),
       ...(refreshHeld ? { refreshHeld: true } : {}),
       ...(idToken !== undefined ? { idToken } : {}),
@@ -954,8 +1045,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   async function restore(): Promise<void> {
     try {
-      const peek = await tokenCache.read();
-      if (peek !== null) await exclusive(() => restoreLocked());
+      // Only a refresh needs the lock.
+      if ((await tokenCache.read()) !== null && !(await restoreFresh())) await exclusive(() => restoreLocked());
     } catch (error) {
       session = emptySession();
       if (!isTransient(error)) await Promise.resolve(tokenCache.clear()).catch(() => undefined);
@@ -963,6 +1054,30 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       return;
     }
     publish(null);
+  }
+
+  /** False when the stored access token has to be refreshed first. */
+  async function restoreFresh(): Promise<boolean> {
+    const metadata = await loadMetadata();
+    const stored = await tokenCache.read();
+    if (destroyed || stored === null) return true;
+    adopt(stored, metadata.issuer);
+    const held = session.tokens.get(session.resources[0] ?? metadata.issuer);
+    if (hasRefresh() && !isFresh(held)) return false;
+    await adoptUser(metadata);
+    return true;
+  }
+
+  function isFresh(held: HeldToken | undefined): held is HeldToken {
+    return held !== undefined && held.expiresAt - leewayMs > now();
+  }
+
+  async function adoptUser(metadata: AuthorizationServerMetadata): Promise<void> {
+    const startGen = generation;
+    if (session.user !== null || session.idToken === undefined) return;
+    const verified = await verifyWithRotation(metadata, (keys) => verifyId(session.idToken as string, keys, metadata, undefined));
+    if (destroyed || generation !== startGen) return;
+    session = { ...session, user: verified.user, ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}) };
   }
 
   async function restoreLocked(): Promise<void> {
@@ -978,20 +1093,17 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     adopt(stored, metadata.issuer);
     const audience = session.resources[0] ?? metadata.issuer;
     const held = session.tokens.get(audience);
-    const fresh = held !== undefined && held.expiresAt - leewayMs > now();
-    if (!fresh && hasRefresh()) {
+    if (!isFresh(held) && hasRefresh()) {
       await ensureGrant(session.resources.length > 0 ? audience : undefined);
     }
     if (destroyed || generation !== startGen) return;
-    if (session.user === null && session.idToken !== undefined) {
-      const verified = await verifyWithRotation(metadata, (keys) => verifyId(session.idToken as string, keys, metadata, undefined));
-      if (destroyed || generation !== startGen) return;
-      session = { ...session, user: verified.user, ...(verified.authTime !== undefined ? { authTime: verified.authTime } : {}) };
-    }
+    await adoptUser(metadata);
   }
 
   async function reconcile(metadata: AuthorizationServerMetadata): Promise<void> {
+    const startGen = generation;
     const stored = await tokenCache.read();
+    if (generation !== startGen) return;
     if (stored === null) {
       if (hasRefresh() || session.tokens.size > 0) {
         session = emptySession();
@@ -1046,35 +1158,58 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     };
   }
 
-  function asGrant(audience: string, allowedOrigins: readonly string[] | undefined): Grant {
-    const held = session.tokens.get(audience);
-    if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
-    return {
+  function asGrant(held: HeldToken, allowedOrigins: readonly string[] | undefined, expected?: string): Grant {
+    const { audience } = held;
+    const organization = organizationOf(held);
+    const current = async (): Promise<HeldToken> => {
+      const latest = await tokenFor(session.resources.length > 0 ? audience : undefined);
+      if (latest.audience !== audience) throw new AuthError("invalid_target", "The access token is not for the requested resource.");
+      assertOrganization(latest, expected);
+      sentTokens.set(grant, latest.token);
+      return latest;
+    };
+    const grant: Grant = {
       audience,
       scope: held.scope,
       expiresAt: held.expiresAt,
-      accessToken: () => tokenFor(audience),
-      fetch: (input, init) => fetchWithGrant(input, init, audience, allowedOrigins),
+      ...(organization !== undefined ? { organization } : {}),
+      accessToken: async () => (await current()).token,
+      fetch: async (input, init) => {
+        assertGrantOrigin(requestUrl(input), audience, allowedOrigins);
+        return sendWithToken(input, init, await current());
+      },
     };
+    return grant;
   }
 
-  async function tokenFor(audience: string): Promise<string> {
+  /** A token that is fresh, for the session that is stored, needs no lock. */
+  async function tokenFor(resource: string | undefined, renewal: Renewal = {}): Promise<HeldToken> {
+    if (renewal.force !== true) {
+      const fresh = await freshToken(resource);
+      if (fresh !== null) return fresh;
+    }
     return exclusive(async () => {
-      await ensureGrant(session.resources.length > 0 ? audience : undefined);
-      const held = session.tokens.get(audience);
-      if (held === undefined || held.audience !== audience) {
-        throw new AuthError("invalid_target", "The access token is not for the requested resource.");
-      }
-      return held.token;
+      await ensureGrant(resource, renewal);
+      const held = session.tokens.get(resource ?? session.resources[0] ?? issuer);
+      if (held === undefined) throw new AuthError("interaction_required", "Sign in again to continue.");
+      return held;
     });
   }
 
-  async function fetchWithGrant(input: RequestInfo | URL, init: RequestInit | undefined, audience: string, allowedOrigins: readonly string[] | undefined): Promise<Response> {
+  async function freshToken(resource: string | undefined): Promise<HeldToken | null> {
+    if (resource !== undefined && !audienceAllowed(resource, issuer)) return null;
+    const { refreshToken } = session;
+    const held = session.tokens.get(resource ?? session.resources[0] ?? issuer);
+    if (!isFresh(held)) return null;
+    const startGen = generation;
+    const stored = await tokenCache.read();
+    assertLive();
+    return stored !== null && stored.refreshToken === refreshToken && session.refreshToken === refreshToken && generation === startGen ? held : null;
+  }
+
+  async function sendWithToken(input: RequestInfo | URL, init: RequestInit | undefined, { token, tokenType }: HeldToken): Promise<Response> {
     const url = requestUrl(input);
-    assertGrantOrigin(url, audience, allowedOrigins);
-    const token = await tokenFor(audience);
-    const held = session.tokens.get(audience);
-    const scheme = held?.tokenType === "DPoP" ? "DPoP" : "Bearer";
+    const scheme = tokenType === "DPoP" ? "DPoP" : "Bearer";
     const headers = mergedHeaders(input, init);
     headers.set("authorization", `${scheme} ${token}`);
     const method = init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET");
@@ -1225,6 +1360,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       }
       return posted;
     }
+    await server?.authenticate(headers, body);
     let response = await request(url, { method: "POST", headers, body });
     rememberNonce(url, response);
     if (dpop && (await nonceChallenge(response))) {
@@ -1232,6 +1368,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       if (nonce !== null && nonce.length > 0) {
         nonces.set(new URL(url).origin, nonce);
         headers.set("DPoP", await createDpopProof(await dpopKey(), { method: "POST", url, nonce, now: now() }));
+        await server?.authenticate(headers, body);
         response = await request(url, { method: "POST", headers, body });
         rememberNonce(url, response);
       }
@@ -1272,6 +1409,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   function dpopKey(): Promise<CryptoKeyPair> {
+    if (server !== undefined) return Promise.resolve(server.dpopKey);
     dpopKeyPromise ??= loadOrCreateDpopKey(options.clientId).catch((error: unknown) => {
       dpopKeyPromise = null;
       throw error;
@@ -1370,7 +1508,14 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
-    return runLocked(chain, refreshLock, lockName, task);
+    return runLocked(chain, refreshLock, lockName, async () => {
+      holding = true;
+      try {
+        return await task();
+      } finally {
+        holding = false;
+      }
+    });
   }
 
   function readSilent(): number {

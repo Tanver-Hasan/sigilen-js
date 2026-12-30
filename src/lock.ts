@@ -39,3 +39,22 @@ function hold<T>(lock: RefreshLock | undefined, name: string, task: () => Promis
   if (lock === undefined) return task();
   return lock.request(name, task);
 }
+
+const chains = new Map<string, { readonly chain: LockChain; tasks: number }>();
+
+/** One task at a time for each name, in this process, whichever client asks. */
+export function processRefreshLock(): RefreshLock {
+  return {
+    async request<T>(name: string, callback: () => Promise<T> | T): Promise<T> {
+      const entry = chains.get(name) ?? { chain: { current: Promise.resolve() }, tasks: 0 };
+      chains.set(name, entry);
+      entry.tasks += 1;
+      try {
+        return await runLocked(entry.chain, undefined, name, async () => callback());
+      } finally {
+        entry.tasks -= 1;
+        if (entry.tasks === 0) chains.delete(name);
+      }
+    },
+  };
+}
