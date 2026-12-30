@@ -87,7 +87,7 @@ Public clients: Sigilen cancels the refresh token it just received and returns a
 
 ## Organization API
 
-`createOrganizationApi` is a typed client for `{issuer}/org/v1`, where an administrator of an organization manages its members, roles, domains and sign-in from your application. The person acts with their own rights; Sigilen checks every call. `@sigilen/react/org-admin` has ready parts on top of it.
+`createOrganizationApi` is a typed client for `{issuer}/org/v1`, where an administrator of an organization manages its members, roles, domains and sign-in from your application. The person acts with their own rights; Sigilen checks every call. The [React source checkout](https://github.com/Tanver-Hasan/sigilen-react/tree/main/examples/organization-admin) provides UI components in `@sigilen/react/org-admin`; the React alpha.1 release does not include that entry.
 
 There are two ways to use it. The methods are the same.
 

@@ -4,6 +4,8 @@ Register a **public authorization code** client with S256 PKCE. For a Vite app, 
 
 ## Try the repository sample
 
+The sample's **Tenant setup** form requests `openid profile email offline_access` by default. Grant all four scopes for the default setup, or remove `offline_access` from **Scopes** before signing in if the client only has the three basic scopes. Leave the My Account API option off unless you have granted its additional permissions.
+
 From a [source checkout](https://github.com/Tanver-Hasan/sigilen-js) with Node.js 22 or 24:
 
 ```sh
@@ -16,6 +18,8 @@ npm run example
 Open `http://localhost:5173/`, choose **Tenant setup** and enter your test issuer and public client ID. Sign in, inspect the profile, then sign out. Use a disposable account. The [sample](https://github.com/Tanver-Hasan/sigilen-js/tree/main/examples/spa) includes development-only diagnostics; do not ship its proxy or inspectors in production.
 
 ## Integrate your own app
+
+The standalone example requests only `openid profile email`. Unlike the local sample, it calls the issuer directly. Check that CORS allows your application's exact origin on discovery, JWKS, the token endpoint and other endpoints your app calls from the browser.
 
 ```sh
 npm install https://github.com/Tanver-Hasan/sigilen-js/releases/download/v0.1.0-alpha.2/sigilen-auth-0.1.0-alpha.2.tgz
