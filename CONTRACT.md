@@ -8,7 +8,7 @@ MUST, MUST NOT and SHOULD are used as in RFC 2119.
 
 ## 1. Who the client is
 
-- Every client SDK is a **public client** (RFC 6749 §2.1): browser apps, single-page apps, native and mobile apps. It MUST NOT accept, store or send a client secret. Passing one fails with `client_secret_unsupported`. Server-side and confidential clients use a server SDK (section 14).
+- Every client SDK is a **public client** (RFC 6749 §2.1): browser apps, single-page apps, native and mobile apps. It MUST NOT accept, store or send a client secret. Passing one fails with `client_secret_unsupported`. Server-side and confidential clients use a server SDK (section 14). A package may have both, in separate entries: the rule is for the entry that a browser loads.
 - An SDK MUST NOT log, print, return in errors, or expose in observable state any access token, refresh token, ID token, authorization code, PKCE verifier, DPoP private key or `state`/`nonce` value.
 
 ## 2. Sign-in
@@ -210,6 +210,8 @@ A server SDK runs on a server the app owner controls, in Node.js, Bun, Deno or C
 - A **resource-server SDK** (`@sigilen/api`) checks the access tokens an API receives.
 - A **server login SDK** (`@sigilen/server`) signs people in to a server-rendered app as a **confidential client** (RFC 6749 §2.1) and keeps their tokens on the server.
 
+The entry `@sigilen/auth/server` of the browser core is a server SDK under this section, not a client SDK. It holds a confidential client and a proxy for the Organization API (14.6). The browser entry `@sigilen/auth` still refuses a client secret, and never imports the server entry.
+
 Section 1's second bullet, section 2 items 2 to 4, 6 and 7, sections 3 and 10, and section 5 items 2, 3 and 5 also apply to the server login SDK. A server SDK repository copies this file unchanged, like every other SDK.
 
 ### 14.1 Every server SDK
@@ -269,7 +271,7 @@ Section 1's second bullet, section 2 items 2 to 4, 6 and 7, sections 3 and 10, a
 4. **Return path:** a same-origin path only (section 2 item 7). Anything else falls back to `/`.
 5. **Callback:**
    - The ID token is checked per section 3, including the signature.
-   - `token_type` must be `Bearer`.
+   - `token_type` must be `Bearer`, or `DPoP` when the SDK sent a proof with a key that stays on the server (section 9). A `Bearer` answer to a request that requires DPoP fails with `token_bound`.
    - An authorization `error` maps to a section 10 code. Server text is never reflected into HTML.
 6. **Session cookie:**
    - Tokens are kept on the server side of the cookie boundary. The cookie is compact JWE, `alg` `dir`, `enc` `A256GCM`. Its key is derived with HKDF-SHA256 from an app secret of at least 32 bytes, with a different `info` for sessions and for transactions.
@@ -357,3 +359,33 @@ Same rules as section 12: the test name starts with the ID.
 - `/logout` ends the browser session without a confirmation page when it gets a valid `id_token_hint` for that session. `post_logout_redirect_uri` must be registered.
 - Logout tokens are `typ` `logout+jwt`, live 120 seconds, carry `sub` and/or `sid`, and never carry `nonce`.
 - Access tokens are RFC 9068 JWTs (`typ` `at+JWT`, ES256 or RS256). Revocation is visible only through introspection, so an API that checks locally keeps accepting a revoked token until it expires.
+
+### 14.6 Organization API
+
+The Organization API is `{issuer}/org/v1`. An administrator of an organization manages it there from the application's own page.
+
+1. **Audience and scopes:** the audience is `{issuer}/org/`, exactly, and a sign-in names no other resource with it. Scopes are `org:<section>:read`, `org:<section>:manage`, `org:members:support` and `org:approvals:decide`. The sign-in names the organization.
+2. **Sender-constrained:** the token is bound with DPoP (section 9). A bearer token is not used.
+3. **Held changes:** `202` with `approval_id` means that nothing has changed. It is never reported as success.
+4. **Step-up:** `401` with `insufficient_user_authentication` hands `acr_values` and `max_age` to the application. The call is not repeated by the SDK.
+5. **One-time secrets** (a provisioning token, an invitation link, a temporary password) are never handed to the application, and a proxy never lets one through to the page. The SDK hands off to the hosted portal instead. A page with a token of its own gets Sigilen's answers directly, so the SDK there drops the secret and its documentation says so. The hand-off address MUST be on the issuer, and is never logged or shown.
+6. **The organization is named:** every call names the organization that the page shows. When the session's token is for another one, the call fails with `organization_changed` (409 from a proxy) before anything is sent to Sigilen. Only the call that asks which organization it is may name none.
+7. **Without the profile:** Sigilen leaves `org:profile:read` out when the tenant hides that section. The SDK then tells the page the organization and the sections from the token, and does not fail.
+8. **A proxy** on the application's server, for a page that has only the application's session cookie:
+   - It sends on only the routes, methods and query parameters it knows. It decodes each path segment once and refuses dot segments, encoded slashes and backslashes, control characters and empty segments. It builds the address itself.
+   - It refuses a request without its custom header, or one that `Sec-Fetch-Site` says comes from another origin.
+   - It sends on only the request and response headers on its lists. Cookies, `Authorization`, `DPoP`, `Origin` and forwarding headers are not on them.
+   - It follows no redirect, has a time limit and a size limit in both directions, and answers JSON only, with `Cache-Control: no-store`.
+   - A `401` other than a step-up becomes `login_required`. No token, proof, key or secret is in an answer or a log.
+9. **The entry `@sigilen/auth/server`** covers 14.1 and, of 14.3, items 1, 2, 5, 8 and 9 for tokens, and item 4 through a helper. The application keeps what those items need between requests, and does items 3, 6, 7, 10 and 11 itself: the cookies, a new session id after each sign-in, and the lifetimes. Refreshes are locked per session. When several processes serve one session, the application supplies the shared lock, whose name never holds a token or the session key.
+
+| ID | Scenario | Applies to |
+| --- | --- | --- |
+| OP-01 | Dot segments, encoded separators, absolute addresses, unknown routes, methods and query parameters → refused without a call to Sigilen | proxy |
+| OP-02 | No custom header, or another origin → 403 | proxy |
+| OP-03 | Only listed request and response headers pass | proxy |
+| OP-04 | Redirect, not JSON, too large or too slow, in either direction → refused | proxy |
+| OP-05 | Step-up challenge, `202` and refusals pass unchanged; any other 401 → `login_required` | proxy |
+| OP-06 | Routes with a one-time secret → `hosted_handoff_required`; a hand-off address off the issuer → refused | proxy, client |
+| OP-07 | Every call is bound to the server's key; one person's sign-out ends only their session; no token in any answer | proxy, server login |
+| OP-08 | A call that names another organization than the session's token, or none → refused without a call to Sigilen | proxy, client |
