@@ -1,19 +1,17 @@
 # @sigilen/auth
 
+[Guides](docs/wiki/Home.md) | [Quickstart](docs/wiki/Quickstart.md) | [API reference](docs/wiki/API-reference.md) | [My Account and organizations](docs/wiki/Account-and-organizations.md) | [Wiki](https://github.com/Tanver-Hasan/sigilen-js/wiki)
+
 Framework-agnostic TypeScript client for Sigilen sign-in and scoped API access. React, Next.js, and other adapters should sit on this package. They should not start a second OAuth implementation.
 
 This package is a browser client. It uses the authorization code grant with S256 PKCE. It verifies ID tokens with the issuer's JWKS. It treats access tokens as opaque: expiry comes from `expires_in`, and scope comes from the token response. Passing `clientSecret` throws `client_secret_unsupported`. A server-rendered app that signs people in belongs in `@sigilen/server`. The separate entry `@sigilen/auth/server` has only what a [proxy for the Organization API](#organization-api) needs.
 
 ## Install
 
-```bash
-npm install @sigilen/auth
-```
-
-The package is not on npm yet. Install the release tarball, or build `dist/` with `npm run build`.
+Install the release tarball, or build `dist/` from a source checkout with `npm ci && npm run build`.
 
 ```bash
-npm install https://github.com/Tanver-Hasan/sigilen-js/releases/download/v0.1.0-alpha.0/sigilen-auth-0.1.0-alpha.0.tgz
+npm install https://github.com/Tanver-Hasan/sigilen-js/releases/download/v0.1.0-alpha.2/sigilen-auth-0.1.0-alpha.2.tgz
 ```
 
 ## Sign in
@@ -89,7 +87,7 @@ Public clients: Sigilen cancels the refresh token it just received and returns a
 
 ## Organization API
 
-`createOrganizationApi` is a typed client for `{issuer}/org/v1`, where an administrator of an organization manages its members, roles, domains and sign-in from your application. The person acts with their own rights; Sigilen checks every call. `@sigilen/react/org-admin` has ready parts on top of it.
+`createOrganizationApi` is a typed client for `{issuer}/org/v1`, where an administrator of an organization manages its members, roles, domains and sign-in from your application. The person acts with their own rights; Sigilen checks every call. The [React source checkout](https://github.com/Tanver-Hasan/sigilen-react/tree/main/examples/organization-admin) provides UI components in `@sigilen/react/org-admin`; the React alpha.1 release does not include that entry.
 
 There are two ways to use it. The methods are the same.
 
