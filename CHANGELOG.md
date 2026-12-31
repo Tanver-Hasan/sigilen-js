@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- #50: isolate silent-session fixtures on Node 26, include the reporting policy and check both installed entry points before release.
+
 ## 0.1.0-alpha.2
 
 - `createOrganizationApi`: a typed client for the Organization API (`{issuer}/org/v1`), for a page behind a proxy (`apiBase`) or with a token of its own (`issuer` and `auth`). `OrganizationApiError` carries the refusal's reason, the request id and a step-up challenge.

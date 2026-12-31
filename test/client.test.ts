@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify, SignJWT } from "jose";
 import { createAuthClient, safeReturnTo, type AuthClient, type AuthClientOptions } from "../src/client.js";
 import { AuthError } from "../src/errors.js";
@@ -24,6 +24,9 @@ import {
 const NOW = 1_700_000_000_000;
 
 describe("createAuthClient", () => {
+  // Node 26 shares the tab's cooldown between tests that use this client ID and clock.
+  afterEach(() => globalThis.sessionStorage?.removeItem(`sigilen.silent.${CLIENT_ID}`));
+
   it("ignores an ordinary page load", async () => {
     const client = createAuthClient({
       issuer: ISSUER,
