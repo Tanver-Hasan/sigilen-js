@@ -6,7 +6,7 @@ Register a **public authorization code** client with S256 PKCE. For a Vite app, 
 
 The sample's **Tenant setup** form requests `openid profile email offline_access` by default. Grant all four scopes for the default setup, or remove `offline_access` from **Scopes** before signing in if the client only has the three basic scopes. Leave the My Account API option off unless you have granted its additional permissions.
 
-From a [source checkout](https://github.com/Tanver-Hasan/sigilen-js) with Node.js 22 or 24:
+From a [source checkout](https://github.com/Tanver-Hasan/sigilen-js) with Node.js 22, 24 or 26:
 
 ```sh
 npm ci
